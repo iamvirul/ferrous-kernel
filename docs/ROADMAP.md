@@ -154,7 +154,7 @@ Every milestone must advance these core goals:
 | ADR-0002 | [Kernel and User Mode Transition Mechanism](adr/ADR-0002-kernel-user-mode-transition.md) | Accepted |
 | ADR-0003 | Process Model and Task Representation | Proposed |
 | ADR-0004 | [Scheduler Algorithm and Run Queue](adr/ADR-0004-scheduler-algorithm.md) | Accepted |
-| ADR-0005 | Capability System Data Structures | Proposed |
+| ADR-0005 | [Capability Data Structures](adr/ADR-0005-capability-data-structures.md) | Proposed |
 | ADR-0006 | IPC Mechanism Design | Proposed |
 | ADR-0007 | [System Call ABI and Dispatch](adr/ADR-0007-system-call-abi-and-dispatch.md) | Accepted |
 | ADR-0008 | [Context Switch Mechanism](adr/ADR-0008-context-switch-mechanism.md) | Accepted |
@@ -190,7 +190,7 @@ Every milestone must advance these core goals:
 
 | Task | Issue | Status | Priority |
 |------|-------|--------|----------|
-| 2.3.1 Capability Data Structures | #76 | Not Started | Critical |
+| 2.3.1 Capability Data Structures | #76 | Design proposed (ADR-0005) | Critical |
 | 2.3.2 Capability Derivation and Delegation | #77 | Not Started | Critical |
 | 2.3.3 Capability-Based Syscalls (grant, revoke, derive) | #78 | Not Started | High |
 | 2.3.4 Initial Capability Space for Processes | #79 | Not Started | High |

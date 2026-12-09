@@ -4,6 +4,14 @@
 **Date:** 2026-01-04  
 **Status:** Design Phase (Phase 0)
 
+> **Superseded in part by [ADR-0005](adr/ADR-0005-capability-data-structures.md).**
+> The concrete data structures are now defined in ADR-0005. Capabilities are not random
+> or cryptographic identifiers, and there is no global capability table. A capability is a
+> kernel-only value made of a typed object reference and a rights mask, stored in a fixed
+> 256-slot per-process table. User space names it with a generation-tagged `CapHandle`.
+> Where this document conflicts with ADR-0005, ADR-0005 wins. The sections below that
+> ADR-0005 replaces are marked inline.
+
 ---
 
 ## Overview
@@ -42,7 +50,7 @@ This document describes the capability-based security system for Ferrous Kernel.
 
 A **capability** is an unforgeable token that grants access to a resource or permits an operation. In Ferrous:
 
-- Capabilities are **opaque tokens** (cryptographically secure identifiers)
+- Capabilities are **opaque tokens**: user space holds only a slot handle, never the capability itself (see ADR-0005)
 - Capabilities **cannot be forged** or guessed
 - Capabilities are **transferable** through IPC
 - Capabilities can be **derived** with restrictions
@@ -107,7 +115,12 @@ The internal identifier for a capability. Implementation options:
 - Smaller representation (64-bit)
 - Requires table lookup
 
-**Phase 2 Decision**: Start with Option 1 (cryptographic hash) for simplicity and security.
+~~**Phase 2 Decision**: Start with Option 1 (cryptographic hash) for simplicity and security.~~
+
+> **Superseded by [ADR-0005](adr/ADR-0005-capability-data-structures.md):** neither option was
+> chosen. Unforgeability comes from the kernel-held per-process table. Kernel objects are named
+> by generation-tagged `ObjectId`s, and slots by generation-tagged `CapHandle`s. ADR-0005
+> (Alternative 1) explains why random identifiers were rejected.
 
 ### CapabilitySpace
 
@@ -373,7 +386,7 @@ When a system call requires a capability:
 
 **Guarantees**:
 - Capabilities are created only by the kernel
-- Capability IDs are cryptographically secure (random 128-bit values)
+- User space holds only handles into its own kernel-held table, so no bit pattern can name a capability it was not given (ADR-0005)
 - User-space cannot create valid capabilities
 - Capability validation happens in kernel (cannot be bypassed)
 
@@ -404,6 +417,10 @@ When a system call requires a capability:
 ## Implementation Details
 
 ### Kernel Capability Table
+
+> **Superseded by [ADR-0005](adr/ADR-0005-capability-data-structures.md):** there is no global
+> capability table. Metadata such as derivation links lives in each process's table slots
+> (2.3.2), and object lifetime is tracked by object-table generations.
 
 Global kernel table mapping capability ID → capability metadata.
 

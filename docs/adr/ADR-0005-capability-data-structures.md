@@ -517,9 +517,11 @@ guarantee at runtime with far less machinery. Typed helper methods recover reada
 - [ ] Boot self-test (next free step). It inserts until the table is full, removes and
   reinserts to show a stale handle is rejected, and shows the null handle and slot 0 are
   inert. It is wired into `scripts/verify-boot.sh`.
-- [ ] Docs: the ADR index, the ROADMAP ADR table and 2.3.1 status, a pointer in
-  `CAPABILITY_SYSTEM.md` and `ARCHITECTURE.md` to this ADR replacing the
-  cryptographic-ID text, and the CHANGELOG.
+- [x] Docs (in this ADR's PR): the ADR index, the ROADMAP ADR table and 2.3.1 status,
+  and pointers in `CAPABILITY_SYSTEM.md` and `ARCHITECTURE.md` to this ADR replacing the
+  cryptographic-ID and global-table text.
+- [ ] Docs (implementation PR): the CHANGELOG entry and marking 2.3.1 complete in the
+  ROADMAP.
 
 ---
 
@@ -570,7 +572,8 @@ guarantee at runtime with far less machinery. Typed helper methods recover reada
 
 - **Supersedes:** the capability-identifier "Phase 2 decision" in
   [CAPABILITY_SYSTEM.md](../CAPABILITY_SYSTEM.md) (random 128-bit IDs and a global table).
-  That document is not an ADR; the implementation PR adds a pointer to this record.
+  That document is not an ADR. It now carries a superseded-in-part banner and inline
+  notes pointing to this record.
 
 ---
 
