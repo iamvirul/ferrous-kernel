@@ -20,6 +20,7 @@ ferrous-alloc = { path = "../lib/alloc", optional = true }
 ferrous-boot-info = { path = "../lib/boot-info" }
 ferrous-syscall = { path = "../lib/syscall" }
 ferrous-sched = { path = "../lib/sched" }
+ferrous-cap = { path = "../lib/cap" }
 linked_list_allocator = { version = "0.10", default-features = false, features = ["use_spin"] }
 log = { version = "0.4", default-features = false }
 

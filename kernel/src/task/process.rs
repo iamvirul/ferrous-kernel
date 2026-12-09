@@ -3,6 +3,7 @@
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
 
 use super::TaskId;
+use crate::cap::{CapabilitySpace, OutOfMemory};
 
 /// Maximum number of tasks a single process may own simultaneously.
 ///
@@ -106,6 +107,19 @@ pub enum ProcessStateError {
 // ProcessTaskError
 // ---------------------------------------------------------------------------
 
+/// Error returned by [`Process::new`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProcessCreateError {
+    /// The kernel heap could not provide the process's capability table.
+    OutOfMemory,
+}
+
+impl From<OutOfMemory> for ProcessCreateError {
+    fn from(_: OutOfMemory) -> Self {
+        ProcessCreateError::OutOfMemory
+    }
+}
+
 /// Error returned by [`Process::add_task`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProcessTaskError {
@@ -124,8 +138,8 @@ pub enum ProcessTaskError {
 /// - An atomic [`ProcessState`].
 /// - A fixed-capacity list of owned [`TaskId`]s.
 /// - An exit code (meaningful only in `Exiting`/`Zombie` states).
-/// - Stubs for the address space (Phase 2.1.2) and capability space
-///   (Phase 2.3.1) that will be populated in those phases.
+/// - Its [`CapabilitySpace`] (Phase 2.3.1, ADR-0005), which has its own lock.
+/// - A stub for the address space (Phase 2.1.2).
 ///
 /// # Synchronization
 ///
@@ -156,25 +170,39 @@ pub struct Process {
 
     /// Whether [`set_exit_code`](Self::set_exit_code) has been called.
     exit_code_set: AtomicBool,
+
+    /// The capabilities this process holds (ADR-0005).
+    capability_space: CapabilitySpace,
     // -----------------------------------------------------------------------
     // Stubs — populated in later phases
     // -----------------------------------------------------------------------
     //
     // address_space: AddressSpaceHandle  (Phase 2.1.2)
-    // capability_space: CapSpaceHandle   (Phase 2.3.1)
 }
 
 impl Process {
-    /// Construct a new `Process` in the `Active` state with no tasks.
-    pub fn new(id: ProcessId) -> Self {
-        Self {
+    /// Construct a new `Process` in the `Active` state with no tasks and an
+    /// empty capability space.
+    ///
+    /// # Errors
+    ///
+    /// [`ProcessCreateError::OutOfMemory`] if the capability table cannot be
+    /// allocated.
+    pub fn new(id: ProcessId) -> Result<Self, ProcessCreateError> {
+        Ok(Self {
             id,
             state: AtomicU8::new(ProcessState::Active as u8),
             task_ids: [TaskId::new(0); MAX_TASKS_PER_PROCESS],
             task_count: AtomicUsize::new(0),
             exit_code: AtomicI32::new(0),
             exit_code_set: AtomicBool::new(false),
-        }
+            capability_space: CapabilitySpace::new(id)?,
+        })
+    }
+
+    /// The capabilities this process holds.
+    pub fn capabilities(&self) -> &CapabilitySpace {
+        &self.capability_space
     }
 
     // -----------------------------------------------------------------------
@@ -284,6 +312,7 @@ impl core::fmt::Debug for Process {
             .field("state", &self.state())
             .field("task_count", &self.task_count())
             .field("exit_code", &self.exit_code())
+            .field("capabilities", &self.capability_space)
             .finish()
     }
 }
