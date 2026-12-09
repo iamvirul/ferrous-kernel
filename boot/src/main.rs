@@ -72,16 +72,22 @@ static mut BOOTSTRAP_STACK: BootstrapStack = BootstrapStack([0u8; BOOTSTRAP_STAC
 // Kernel primary stack
 // ---------------------------------------------------------------------------
 
-/// Total size of the kernel primary execution stack (64 KiB).
+/// Total size of the kernel primary execution stack (128 KiB).
 ///
 /// Layout:
 ///   [bottom .. bottom+4KiB]  soft guard region — zeroed; future: non-present page
-///   [bottom+4KiB .. top]     60 KiB usable stack depth
+///   [bottom+4KiB .. top]     124 KiB usable stack depth
 ///
 /// When the kernel becomes a separate ELF binary this constant and the static
 /// below move to `kernel/src/arch/x86_64/stack.rs`, which also exports the
 /// `KernelStack<N>` type for use with a linker script.
-const KERNEL_STACK_SIZE: usize = 64 * 1024;
+///
+/// Sized for debug builds: `kernel_main`'s frame alone is ~34 KiB there
+/// (every smoke test is inlined into it), and the scheduler self-tests add
+/// several KiB of `Option<Scheduler>` temporaries during `init`. At 64 KiB
+/// the Phase 2.2.5 sleep table tipped the boot path into the guard page
+/// (a clean #PF, as designed). 128 KiB restores ample headroom.
+const KERNEL_STACK_SIZE: usize = 128 * 1024;
 
 /// Soft guard region at the bottom of the kernel stack (one 4 KiB page).
 ///
@@ -905,7 +911,7 @@ extern "sysv64" fn kernel_entry(boot_info: *const KernelBootInfo) -> ! {
     // PD entry covering the kernel image.
     //
     // SAFETY:
-    // - KERNEL_STACK is a valid 64 KiB, 4096-byte-aligned static buffer;
+    // - KERNEL_STACK is a valid 128 KiB, 4096-byte-aligned static buffer;
     //   `stack_top` is one past its end, the correct initial RSP for a
     //   downward-growing stack, and is 16-byte aligned so RSP+8 is aligned
     //   at kernel_main's entry as the SysV ABI requires.
@@ -933,7 +939,7 @@ extern "sysv64" fn kernel_entry(boot_info: *const KernelBootInfo) -> ! {
 /// First Rust function executing in the kernel context.
 ///
 /// Entered from `kernel_entry` with RSP already at the top of the kernel's
-/// primary stack (`KERNEL_STACK`, 64 KiB), so this function's frame lives
+/// primary stack (`KERNEL_STACK`, 128 KiB), so this function's frame lives
 /// entirely inside that buffer.
 ///
 /// At this point:
