@@ -1861,6 +1861,11 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
             ferrous_kernel::sched::idle_smoke_test();
             serial_write_str("[OK] Idle task smoke test complete\r\n");
 
+            // Phase 2.3.1 — capability data structures (ADR-0005).
+            serial_write_str("\r\n[...] Capability data structure smoke test (Phase 2.3.1)\r\n");
+            ferrous_kernel::cap::smoke_test();
+            serial_write_str("[OK] Capability data structure smoke test complete\r\n");
+
             // ---------------------------------------------------------------
             // Step 17: Kernel / User Mode Transition smoke test (Phase 2.1.4)
             //

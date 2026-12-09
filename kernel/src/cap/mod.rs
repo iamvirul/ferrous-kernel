@@ -16,6 +16,8 @@
 //! object-table lock is taken. Interrupt handlers never touch a capability
 //! table.
 
+mod smoke;
+
 use alloc::alloc::{alloc, Layout};
 use alloc::boxed::Box;
 use core::sync::atomic::{AtomicU64, Ordering};
@@ -24,6 +26,7 @@ pub use ferrous_cap::{
     CapError, CapHandle, Capability, CapabilityTable, ObjectId, ObjectRef, ObjectType, Rights,
     Slot, CAP_TABLE_SLOTS,
 };
+pub use smoke::smoke_test;
 
 use crate::sync::IrqSpinLock;
 use crate::task::ProcessId;
