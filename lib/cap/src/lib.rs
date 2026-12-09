@@ -42,7 +42,7 @@ pub use derivation::{DerivationTree, NodeId};
 pub use handle::CapHandle;
 pub use object::{ObjectId, ObjectRef, ObjectType};
 pub use rights::Rights;
-pub use table::{CapabilityTable, Slot, CAP_TABLE_SLOTS};
+pub use table::{CapEntry, CapabilityTable, Slot, CAP_TABLE_SLOTS};
 
 /// Errors returned by capability operations (ADR-0005 §6).
 ///

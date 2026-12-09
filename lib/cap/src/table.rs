@@ -1,7 +1,33 @@
 //! [`CapabilityTable`]: the fixed per-process capability table
-//! (ADR-0005 §4).
+//! (ADR-0005 §4; slots carry a derivation node, ADR-0010 §2).
 
-use crate::{CapError, CapHandle, Capability};
+use crate::{CapError, CapHandle, Capability, NodeId};
+
+/// What an occupied slot holds: the capability and its derivation-tree
+/// node. The table stores the node but never interprets it; the kernel
+/// checks it against the tree on every use (ADR-0010 §4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CapEntry {
+    capability: Capability,
+    node: NodeId,
+}
+
+impl CapEntry {
+    /// Pair a capability with its derivation node.
+    pub const fn new(capability: Capability, node: NodeId) -> Self {
+        Self { capability, node }
+    }
+
+    /// The capability.
+    pub const fn capability(&self) -> Capability {
+        self.capability
+    }
+
+    /// Its derivation-tree node.
+    pub const fn node(&self) -> NodeId {
+        self.node
+    }
+}
 
 /// Slots per table. Slot 0 is the permanent null slot, so a process can
 /// hold at most `CAP_TABLE_SLOTS - 1` capabilities.
@@ -16,7 +42,7 @@ const NULL_OR_RETIRED_GENERATION: u32 = 0;
 /// generation 0 and a zeroed handle can only be null.
 const FIRST_GENERATION: u32 = 1;
 
-/// One table slot: a generation plus an optional capability.
+/// One table slot: a generation plus an optional [`CapEntry`].
 ///
 /// Opaque. It is public only so the kernel can build a table in place on
 /// the heap (see [`CapabilityTable`]), writing [`Slot::initial`] for each
@@ -24,7 +50,7 @@ const FIRST_GENERATION: u32 = 1;
 #[derive(Debug, Clone, Copy)]
 pub struct Slot {
     generation: u32,
-    cap: Option<Capability>,
+    entry: Option<CapEntry>,
 }
 
 impl Slot {
@@ -37,8 +63,15 @@ impl Slot {
             } else {
                 FIRST_GENERATION
             },
-            cap: None,
+            entry: None,
         }
+    }
+
+    /// Bump the generation of a slot that was just emptied, staling every
+    /// handle to it. Wrapping to 0 retires the slot (0 is never a live
+    /// generation).
+    fn vacate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
     }
 
     /// A non-null slot whose generation wrapped is never used again.
@@ -60,7 +93,7 @@ impl Slot {
 ///
 /// # Construction
 ///
-/// The table is about 5 KiB, too large to build on a kernel stack. It is
+/// The table is about 7 KiB, too large to build on a kernel stack. It is
 /// `#[repr(transparent)]` over `[Slot; CAP_TABLE_SLOTS]`: memory holding
 /// `Slot::initial(i)` at every element `i` is a valid, fresh table. The
 /// kernel builds it that way in heap memory and checks the result with
@@ -72,26 +105,26 @@ pub struct CapabilityTable {
 }
 
 impl CapabilityTable {
-    /// Store `cap` in the lowest free slot and return its handle.
+    /// Store `entry` in the lowest free slot and return its handle.
     ///
     /// # Errors
     ///
     /// [`CapError::TableFull`] if every non-null, non-retired slot is
     /// occupied.
-    pub fn insert(&mut self, cap: Capability) -> Result<CapHandle, CapError> {
+    pub fn insert(&mut self, entry: CapEntry) -> Result<CapHandle, CapError> {
         let (index, slot) = self
             .slots
             .iter_mut()
             .enumerate()
             .skip(1)
-            .find(|(i, s)| s.cap.is_none() && !s.is_retired(*i))
+            .find(|(i, s)| s.entry.is_none() && !s.is_retired(*i))
             .ok_or(CapError::TableFull)?;
-        slot.cap = Some(cap);
+        slot.entry = Some(entry);
         // `index < CAP_TABLE_SLOTS <= 2^16` (asserted above).
         Ok(CapHandle::new(index as u16, slot.generation))
     }
 
-    /// The capability `handle` names.
+    /// A copy of the entry `handle` names.
     ///
     /// # Errors
     ///
@@ -99,35 +132,57 @@ impl CapabilityTable {
     /// - [`CapError::InvalidHandle`] if the index is outside the table.
     /// - [`CapError::StaleHandle`] if the slot's generation has moved on.
     /// - [`CapError::EmptySlot`] if the slot holds nothing.
-    pub fn lookup(&self, handle: CapHandle) -> Result<&Capability, CapError> {
+    pub fn lookup(&self, handle: CapHandle) -> Result<CapEntry, CapError> {
         if handle.index() == 0 {
             return Err(CapError::Null);
         }
         let slot = self.live_slot(handle)?;
-        slot.cap.as_ref().ok_or(CapError::EmptySlot)
+        slot.entry.ok_or(CapError::EmptySlot)
     }
 
-    /// Remove and return the capability `handle` names, invalidating every
-    /// handle to it.
+    /// Remove and return the entry `handle` names, invalidating every handle
+    /// to it.
     ///
     /// # Errors
     ///
     /// - [`CapError::NullSlot`] for any handle naming slot 0.
     /// - Otherwise the same errors as [`lookup`](Self::lookup).
-    pub fn remove(&mut self, handle: CapHandle) -> Result<Capability, CapError> {
+    pub fn remove(&mut self, handle: CapHandle) -> Result<CapEntry, CapError> {
         if handle.index() == 0 {
             return Err(CapError::NullSlot);
         }
         let slot = self.live_slot_mut(handle)?;
-        let cap = slot.cap.take().ok_or(CapError::EmptySlot)?;
-        // Wrapping to 0 retires the slot (0 is never a live generation).
-        slot.generation = slot.generation.wrapping_add(1);
-        Ok(cap)
+        let entry = slot.entry.take().ok_or(CapError::EmptySlot)?;
+        slot.vacate();
+        Ok(entry)
+    }
+
+    /// Keep only the entries whose node satisfies `keep`; clear the rest as
+    /// [`remove`](Self::remove) would. Returns the number cleared. O(n).
+    ///
+    /// The kernel sweeps revoked entries with this before reporting
+    /// [`CapError::TableFull`] (ADR-0010 §4).
+    pub fn retain(&mut self, mut keep: impl FnMut(NodeId) -> bool) -> usize {
+        let mut cleared = 0;
+        for slot in self.slots.iter_mut().skip(1) {
+            if slot.entry.is_some_and(|e| !keep(e.node)) {
+                slot.entry = None;
+                slot.vacate();
+                cleared += 1;
+            }
+        }
+        cleared
+    }
+
+    /// The node of every occupied slot, for releasing them all when the
+    /// table's owner goes away.
+    pub fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
+        self.slots.iter().filter_map(|s| s.entry.map(|e| e.node))
     }
 
     /// Number of occupied slots.
     pub fn occupied(&self) -> usize {
-        self.slots.iter().filter(|s| s.cap.is_some()).count()
+        self.slots.iter().filter(|s| s.entry.is_some()).count()
     }
 
     /// `true` if the table is exactly as freshly built: slot 0 null at
@@ -135,7 +190,7 @@ impl CapabilityTable {
     pub fn is_pristine(&self) -> bool {
         self.slots.iter().enumerate().all(|(i, s)| {
             let fresh = Slot::initial(i);
-            s.cap.is_none() && s.generation == fresh.generation
+            s.entry.is_none() && s.generation == fresh.generation
         })
     }
 
@@ -166,8 +221,8 @@ impl CapabilityTable {
 
 #[cfg(test)]
 mod tests {
-    use super::{CapabilityTable, Slot, CAP_TABLE_SLOTS};
-    use crate::{CapError, CapHandle, Capability, ObjectId, ObjectRef, Rights};
+    use super::{CapEntry, CapabilityTable, Slot, CAP_TABLE_SLOTS};
+    use crate::{CapError, CapHandle, Capability, NodeId, ObjectId, ObjectRef, Rights};
     use std::boxed::Box;
     use std::vec::Vec;
 
@@ -179,8 +234,9 @@ mod tests {
         Box::new(CapabilityTable { slots })
     }
 
-    fn endpoint(n: u32) -> Capability {
-        Capability::new(ObjectRef::Endpoint(ObjectId::new(n, 1)), Rights::READ).unwrap()
+    fn endpoint(n: u32) -> CapEntry {
+        let cap = Capability::new(ObjectRef::Endpoint(ObjectId::new(n, 1)), Rights::READ).unwrap();
+        CapEntry::new(cap, NodeId::new(n as u16, 0))
     }
 
     fn fill(t: &mut CapabilityTable) -> Vec<CapHandle> {
@@ -197,11 +253,11 @@ mod tests {
     }
 
     #[test]
-    fn size_is_about_five_kib() {
-        assert_eq!(core::mem::size_of::<Slot>(), 20);
+    fn size_is_seven_kib() {
+        assert_eq!(core::mem::size_of::<Slot>(), 28);
         assert_eq!(
             core::mem::size_of::<CapabilityTable>(),
-            20 * CAP_TABLE_SLOTS
+            28 * CAP_TABLE_SLOTS
         );
     }
 
@@ -220,7 +276,7 @@ mod tests {
     fn lookup_returns_the_inserted_capability() {
         let mut t = fresh();
         let h = t.insert(endpoint(42)).unwrap();
-        assert_eq!(t.lookup(h), Ok(&endpoint(42)));
+        assert_eq!(t.lookup(h), Ok(endpoint(42)));
     }
 
     #[test]
@@ -281,7 +337,7 @@ mod tests {
         assert_ne!(new, old);
         // The ABA case: the stale handle must not reach the new occupant.
         assert_eq!(t.lookup(old), Err(CapError::StaleHandle));
-        assert_eq!(t.lookup(new), Ok(&endpoint(2)));
+        assert_eq!(t.lookup(new), Ok(endpoint(2)));
     }
 
     #[test]
@@ -365,8 +421,52 @@ mod tests {
     fn initial_slots_match_the_invariants() {
         let s0 = Slot::initial(0);
         let s1 = Slot::initial(1);
-        assert_eq!((s0.generation, s0.cap), (0, None));
-        assert_eq!((s1.generation, s1.cap), (1, None));
+        assert_eq!((s0.generation, s0.entry), (0, None));
+        assert_eq!((s1.generation, s1.entry), (1, None));
         assert!(!s0.is_retired(0), "slot 0 is null, not retired");
+    }
+
+    #[test]
+    fn lookup_returns_the_node_with_the_capability() {
+        let mut t = fresh();
+        let h = t.insert(endpoint(5)).unwrap();
+        assert_eq!(t.lookup(h).unwrap().node(), NodeId::new(5, 0));
+        assert_eq!(t.remove(h).unwrap().node(), NodeId::new(5, 0));
+    }
+
+    #[test]
+    fn retain_clears_rejected_entries_and_stales_their_handles() {
+        let mut t = fresh();
+        let handles: Vec<_> = (1..=6).map(|n| t.insert(endpoint(n)).unwrap()).collect();
+        let cleared = t.retain(|node| node.index() % 2 == 0);
+        assert_eq!(cleared, 3);
+        assert_eq!(t.occupied(), 3);
+        for (h, n) in handles.iter().zip(1..=6u32) {
+            if n % 2 == 0 {
+                assert_eq!(t.lookup(*h), Ok(endpoint(n)));
+            } else {
+                assert_eq!(t.lookup(*h), Err(CapError::StaleHandle), "slot {n}");
+            }
+        }
+        // The freed slots are reusable, lowest first.
+        assert_eq!(t.insert(endpoint(9)).unwrap().index(), 1);
+    }
+
+    #[test]
+    fn retain_never_touches_slot_zero_or_empty_slots() {
+        let mut t = fresh();
+        assert_eq!(t.retain(|_| false), 0);
+        assert!(t.is_pristine());
+    }
+
+    #[test]
+    fn nodes_lists_every_occupied_slot() {
+        let mut t = fresh();
+        for n in [3, 1, 2] {
+            t.insert(endpoint(n)).unwrap();
+        }
+        let mut nodes: Vec<_> = t.nodes().map(|n| n.index()).collect();
+        nodes.sort_unstable();
+        assert_eq!(nodes, std::vec![1, 2, 3]);
     }
 }

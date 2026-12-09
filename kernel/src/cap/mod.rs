@@ -1,20 +1,30 @@
-//! Kernel capability layer (Phase 2.3.1, ADR-0005).
+//! Kernel capability layer (Phase 2.3, ADR-0005 and ADR-0010).
 //!
 //! The pure types live in `ferrous-cap`. This module adds what needs the
 //! kernel:
 //!
 //! - [`CapabilitySpace`]: a process's table behind its own lock, built in
 //!   place on the heap, with per-error denial counters and trace events.
-//! - [`mint`]: the single minting entry point (the audit list for new
-//!   capabilities).
+//! - The global derivation tree: every capability instance has a node, and
+//!   revocation frees a node's whole subtree (ADR-0010).
+//! - [`mint_into`]: the single minting entry point (the audit list for new
+//!   capabilities). Every other capability comes from
+//!   [`CapabilitySpace::derive`] or [`delegate`], so there are no untracked
+//!   copies.
 //!
-//! # Authorization path (ADR-0005 §7)
+//! # Authorization path (ADR-0005 §7, ADR-0010 §4)
 //!
-//! [`CapabilitySpace::check`] locks the table, copies the capability out,
-//! and releases the lock before the caller resolves the object in its own
-//! object table. A capability-table lock is therefore never held while an
-//! object-table lock is taken. Interrupt handlers never touch a capability
-//! table.
+//! [`CapabilitySpace::check`] locks the table, copies the entry out, and
+//! releases the lock. It then checks the entry's node is still live under
+//! the tree lock. A revoked entry fails with [`CapError::Revoked`] and its
+//! slot is cleared lazily. The caller resolves the object afterwards, so no
+//! capability lock is held while an object-table lock is taken.
+//!
+//! # Lock order
+//!
+//! A capability-table lock may be followed by the tree lock, never the
+//! reverse, and no operation holds two table locks. Interrupt handlers never
+//! touch either.
 
 mod smoke;
 
@@ -23,31 +33,39 @@ use alloc::boxed::Box;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 pub use ferrous_cap::{
-    CapError, CapHandle, Capability, CapabilityTable, ObjectId, ObjectRef, ObjectType, Rights,
-    Slot, CAP_TABLE_SLOTS,
+    CapEntry, CapError, CapHandle, Capability, CapabilityTable, DerivationTree, NodeId, ObjectId,
+    ObjectRef, ObjectType, Rights, Slot, CAP_TABLE_SLOTS,
 };
 pub use smoke::smoke_test;
 
 use crate::sync::IrqSpinLock;
 use crate::task::ProcessId;
 
+/// System-wide limit on live capability instances (ADR-0010 §1): 16 full
+/// tables. About 64 KiB of static nodes.
+pub const DERIVATION_NODES: usize = 4096;
+
+/// The derivation tree shared by every capability space.
+static DERIVATION_TREE: IrqSpinLock<DerivationTree<DERIVATION_NODES>> =
+    IrqSpinLock::new(DerivationTree::new());
+
+/// Number of live derivation nodes (held and interior), for saturation
+/// monitoring.
+pub fn live_nodes() -> usize {
+    DERIVATION_TREE.lock().live_nodes()
+}
+
 /// The kernel heap could not provide a capability table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutOfMemory;
 
-/// Mint a capability. Every new capability in the kernel comes from here or
-/// from derivation (2.3.2), so the call sites of this function are the
-/// minting audit list (ADR-0005 §3).
-///
-/// # Errors
-///
-/// [`CapError::InvalidRights`] if `rights` has bits that mean nothing for
-/// the object type. That is a kernel bug, so debug builds panic on it.
-pub fn mint(object: ObjectRef, rights: Rights) -> Result<Capability, CapError> {
+/// Build a capability value, asserting (debug) that the rights are valid
+/// for the object type: anything else is a kernel bug.
+fn new_capability(object: ObjectRef, rights: Rights) -> Result<Capability, CapError> {
     let result = Capability::new(object, rights);
     debug_assert!(
         result.is_ok(),
-        "minted {:?} with rights {:#x} outside its valid mask {:#x}",
+        "capability for {:?} with rights {:#x} outside its valid mask {:#x}",
         object.object_type(),
         rights.bits(),
         object.object_type().valid_rights().bits()
@@ -55,9 +73,77 @@ pub fn mint(object: ObjectRef, rights: Rights) -> Result<Capability, CapError> {
     result
 }
 
+/// Mint a new root capability into `space`. Every capability that is not
+/// derived or delegated comes from here, so the call sites of this function
+/// are the minting audit list (ADR-0005 §3).
+///
+/// # Errors
+///
+/// - [`CapError::InvalidRights`] if `rights` has bits that mean nothing for
+///   the object type (a kernel bug; debug builds panic).
+/// - [`CapError::TreeFull`] or [`CapError::TableFull`].
+pub fn mint_into(
+    space: &CapabilitySpace,
+    object: ObjectRef,
+    rights: Rights,
+) -> Result<CapHandle, CapError> {
+    let result = new_capability(object, rights).and_then(|cap| {
+        let node = DERIVATION_TREE.lock().create_root()?;
+        space.insert_entry(CapEntry::new(cap, node))
+    });
+    match result {
+        Ok(handle) => log::trace!(
+            "cap.mint pid={} handle={:#x} type={:?} rights={:#x}",
+            space.owner,
+            handle.raw(),
+            object.object_type(),
+            rights.bits()
+        ),
+        Err(error) => space.deny("mint", CapHandle::NULL, error),
+    }
+    result
+}
+
+/// Copy the capability `handle` names in `src` into `dst` with `rights`, as
+/// a child of the source (ADR-0010 §3). Revoking the source, or any of its
+/// ancestors, revokes the copy too.
+///
+/// # Errors
+///
+/// - Any lookup error from `src`, including [`CapError::Revoked`].
+/// - [`CapError::InsufficientRights`] if the source lacks
+///   [`Rights::GRANT`] or `rights ⊄ source rights`.
+/// - [`CapError::TreeFull`] or [`CapError::TableFull`] (nothing is left
+///   half-created).
+pub fn delegate(
+    src: &CapabilitySpace,
+    handle: CapHandle,
+    dst: &CapabilitySpace,
+    rights: Rights,
+) -> Result<CapHandle, CapError> {
+    let parent = src.lookup_entry(handle)?;
+    let result = if parent.capability().rights().contains(Rights::GRANT) {
+        dst.insert_child(parent, rights)
+    } else {
+        Err(CapError::InsufficientRights)
+    };
+    match result {
+        Ok(copy) => log::trace!(
+            "cap.delegate from pid={} handle={:#x} to pid={} handle={:#x} rights={:#x}",
+            src.owner,
+            handle.raw(),
+            dst.owner,
+            copy.raw(),
+            rights.bits()
+        ),
+        Err(error) => src.deny("delegate", handle, error),
+    }
+    result
+}
+
 /// Build a fresh capability table directly in heap memory.
 ///
-/// `Box::new` would build the ~5 KiB table on the stack first in debug
+/// `Box::new` would build the ~7 KiB table on the stack first in debug
 /// builds, and `Box::new_uninit` aborts on allocation failure, so the table
 /// is allocated by hand and each slot is written in place (ADR-0005 §4).
 ///
@@ -66,7 +152,7 @@ pub fn mint(object: ObjectRef, rights: Rights) -> Result<Capability, CapError> {
 /// [`OutOfMemory`] if the heap cannot satisfy the allocation.
 fn new_table() -> Result<Box<CapabilityTable>, OutOfMemory> {
     let layout = Layout::new::<CapabilityTable>();
-    // SAFETY: `layout` has non-zero size (the table is 5 KiB).
+    // SAFETY: `layout` has non-zero size (the table is 7 KiB).
     let raw = unsafe { alloc(layout) };
     if raw.is_null() {
         return Err(OutOfMemory);
@@ -91,6 +177,9 @@ fn new_table() -> Result<Box<CapabilityTable>, OutOfMemory> {
 
 /// A process's capabilities: its table behind the per-process lock
 /// ("the owning process locked", #76), plus denial counters.
+///
+/// Dropping a space releases every derivation node it holds, so a dead
+/// process never pins tree nodes; capabilities it delegated survive.
 pub struct CapabilitySpace {
     owner: ProcessId,
     table: IrqSpinLock<Box<CapabilityTable>>,
@@ -111,57 +200,14 @@ impl CapabilitySpace {
         })
     }
 
-    /// Store `cap` and return its handle.
+    /// Copy out the capability `handle` names, if it is still live. The
+    /// table lock is released before this returns.
     ///
     /// # Errors
     ///
-    /// [`CapError::TableFull`].
-    pub fn insert(&self, cap: Capability) -> Result<CapHandle, CapError> {
-        let result = self.table.lock().insert(cap);
-        match result {
-            Ok(handle) => log::trace!(
-                "cap.insert pid={} handle={:#x} type={:?} rights={:#x}",
-                self.owner,
-                handle.raw(),
-                cap.object_type(),
-                cap.rights().bits()
-            ),
-            Err(error) => self.deny("insert", CapHandle::NULL, error),
-        }
-        result
-    }
-
-    /// Copy out the capability `handle` names. The lock is released before
-    /// this returns.
-    ///
-    /// # Errors
-    ///
-    /// See [`CapabilityTable::lookup`].
+    /// See [`CapabilityTable::lookup`], plus [`CapError::Revoked`].
     pub fn lookup(&self, handle: CapHandle) -> Result<Capability, CapError> {
-        let result = self.table.lock().lookup(handle).copied();
-        if let Err(error) = result {
-            self.deny("lookup", handle, error);
-        }
-        result
-    }
-
-    /// Remove the capability `handle` names; every handle to it goes stale.
-    ///
-    /// # Errors
-    ///
-    /// See [`CapabilityTable::remove`].
-    pub fn remove(&self, handle: CapHandle) -> Result<Capability, CapError> {
-        let result = self.table.lock().remove(handle);
-        match result {
-            Ok(cap) => log::trace!(
-                "cap.remove pid={} handle={:#x} type={:?}",
-                self.owner,
-                handle.raw(),
-                cap.object_type()
-            ),
-            Err(error) => self.deny("remove", handle, error),
-        }
-        result
+        self.lookup_entry(handle).map(|entry| entry.capability())
     }
 
     /// Steps 2–3 of the authorization path: look up `handle` and require an
@@ -186,7 +232,86 @@ impl CapabilitySpace {
         result
     }
 
-    /// Number of occupied slots.
+    /// Derive a child of the capability `handle` names, with `rights ⊆` its
+    /// rights, into this same table (ADR-0010 §3). No `GRANT` is needed:
+    /// authority does not leave the process.
+    ///
+    /// # Errors
+    ///
+    /// Any lookup error, [`CapError::InsufficientRights`] on escalation,
+    /// [`CapError::TreeFull`] or [`CapError::TableFull`].
+    pub fn derive(&self, handle: CapHandle, rights: Rights) -> Result<CapHandle, CapError> {
+        let parent = self.lookup_entry(handle)?;
+        let result = self.insert_child(parent, rights);
+        match result {
+            Ok(child) => log::trace!(
+                "cap.derive pid={} handle={:#x} -> {:#x} rights={:#x}",
+                self.owner,
+                handle.raw(),
+                child.raw(),
+                rights.bits()
+            ),
+            Err(error) => self.deny("derive", handle, error),
+        }
+        result
+    }
+
+    /// Delete this process's copy of the capability `handle` names. Its
+    /// descendants, including copies delegated to other processes, stay
+    /// valid and revocable (ADR-0010 §1).
+    ///
+    /// # Errors
+    ///
+    /// See [`CapabilityTable::remove`]. Removing an already revoked
+    /// capability succeeds: the slot is simply cleared.
+    pub fn remove(&self, handle: CapHandle) -> Result<Capability, CapError> {
+        let result = self.table.lock().remove(handle);
+        match result {
+            Ok(entry) => {
+                // A dead node needs no release; the slot is cleared either way.
+                let _ = DERIVATION_TREE.lock().release(entry.node());
+                log::trace!(
+                    "cap.remove pid={} handle={:#x} type={:?}",
+                    self.owner,
+                    handle.raw(),
+                    entry.capability().object_type()
+                );
+            }
+            Err(error) => self.deny("remove", handle, error),
+        }
+        result.map(|entry| entry.capability())
+    }
+
+    /// Revoke the capability `handle` names and every capability derived
+    /// from it, in any process, then clear this slot. Returns the number of
+    /// capability instances revoked (including unheld interior nodes).
+    ///
+    /// Holders elsewhere lose access immediately: their next use fails with
+    /// [`CapError::Revoked`] and clears their slot.
+    ///
+    /// # Errors
+    ///
+    /// Any lookup error, including [`CapError::Revoked`] if an ancestor was
+    /// revoked first.
+    pub fn revoke(&self, handle: CapHandle) -> Result<usize, CapError> {
+        let entry = self.lookup_entry(handle)?;
+        let result = DERIVATION_TREE.lock().revoke(entry.node());
+        // Our own slot goes either way; a racing revoke already killed it.
+        let _ = self.table.lock().remove(handle);
+        match result {
+            Ok(count) => log::debug!(
+                "cap.revoke pid={} handle={:#x} type={:?} subtree={count}",
+                self.owner,
+                handle.raw(),
+                entry.capability().object_type()
+            ),
+            Err(error) => self.deny("revoke", handle, error),
+        }
+        result
+    }
+
+    /// Number of occupied slots. Revoked entries count until they are
+    /// touched or swept (ADR-0010 §4).
     pub fn occupied(&self) -> usize {
         self.table.lock().occupied()
     }
@@ -196,6 +321,57 @@ impl CapabilitySpace {
         self.denials[error.index()].load(Ordering::Relaxed)
     }
 
+    /// Copy out the live entry `handle` names. A revoked entry is cleared
+    /// from the table and reported as [`CapError::Revoked`].
+    fn lookup_entry(&self, handle: CapHandle) -> Result<CapEntry, CapError> {
+        let entry = self.table.lock().lookup(handle);
+        let result = entry.and_then(|entry| {
+            if DERIVATION_TREE.lock().is_live(entry.node()) {
+                Ok(entry)
+            } else {
+                // Lazy clearing. The generation check makes this a no-op if
+                // the slot changed since the lookup.
+                let _ = self.table.lock().remove(handle);
+                Err(CapError::Revoked)
+            }
+        });
+        if let Err(error) = result {
+            self.deny("lookup", handle, error);
+        }
+        result
+    }
+
+    /// Create a child of `parent` with `rights` and store it here. Rolls the
+    /// node back if the table is full.
+    fn insert_child(&self, parent: CapEntry, rights: Rights) -> Result<CapHandle, CapError> {
+        if !parent.capability().rights().contains(rights) {
+            return Err(CapError::InsufficientRights);
+        }
+        let cap = new_capability(parent.capability().object(), rights)?;
+        let node = DERIVATION_TREE.lock().create_child(parent.node())?;
+        self.insert_entry(CapEntry::new(cap, node))
+    }
+
+    /// Store `entry`, sweeping revoked entries before giving up on a full
+    /// table. On failure the entry's node is released, so nothing leaks.
+    fn insert_entry(&self, entry: CapEntry) -> Result<CapHandle, CapError> {
+        let mut table = self.table.lock();
+        let mut result = table.insert(entry);
+        if result == Err(CapError::TableFull) {
+            let tree = DERIVATION_TREE.lock();
+            let swept = table.retain(|node| tree.is_live(node));
+            drop(tree);
+            if swept > 0 {
+                result = table.insert(entry);
+            }
+        }
+        drop(table);
+        if result.is_err() {
+            let _ = DERIVATION_TREE.lock().release(entry.node());
+        }
+        result
+    }
+
     fn deny(&self, op: &str, handle: CapHandle, error: CapError) {
         self.denials[error.index()].fetch_add(1, Ordering::Relaxed);
         log::debug!(
@@ -203,6 +379,17 @@ impl CapabilitySpace {
             self.owner,
             handle.raw()
         );
+    }
+}
+
+impl Drop for CapabilitySpace {
+    fn drop(&mut self) {
+        let table = self.table.lock();
+        let mut tree = DERIVATION_TREE.lock();
+        for node in table.nodes() {
+            // Revoked entries have dead nodes; nothing to release.
+            let _ = tree.release(node);
+        }
     }
 }
 

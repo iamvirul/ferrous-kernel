@@ -277,7 +277,7 @@ EXPECTED_STRINGS=(
 
     # Phase 2.3.1 — capability data structures (ADR-0005)
     "Capability data structure smoke test (Phase 2.3.1)"
-    "[OK] 24.1) table built in place on the heap (256 slots, 5120 bytes); new process has 0 capabilities"
+    "[OK] 24.1) table built in place on the heap (256 slots, 7168 bytes); new process has 0 capabilities"
     "[OK] 24.2) insert/check round trip; wrong type and missing rights denied"
     "[OK] 24.3) null handle and slot 0 are inert"
     "[OK] 24.4) stale handle rejected after slot reuse (slot 1: generation 1 -> 2)"
