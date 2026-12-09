@@ -109,8 +109,44 @@ State: the run queue, `current: T`, the `idle: T` handle, `slice_ticks`,
 - The ISR must open an `InterruptGuard` before calling anything that locks. The CPU
   clears IF on interrupt entry, but the nesting count starts at zero.
 - It calls `scheduler_tick()`, then `preempt_if_needed()` only after releasing its own
-  guard, with no locks held, just before `iretq`. Its stub must preserve x87/SSE state
-  (ADR-0008 risks).
+  guard, with no locks held, just before `iretq`. *(As implemented in ADR-0009: the stub
+  needs no FPU save because the kernel is soft-float, a rule enforced at compile time.)*
+
+### 5. Idle task, timed sleep, and idle accounting *(amended 2026-12-09, #74)*
+
+- **The idle task is permanent and built in.** `init(boot_stack, idle_stack)` installs
+  `sched::idle::idle_task` itself; the custom idle entry parameter is removed. Its body
+  is:
+  1. assert IF = 1, because `hlt` with IF = 0 would never wake, so this turns a silent
+     deadlock into a visible failure;
+  2. count the halt;
+  3. `hlt`;
+  4. repeat.
+
+  It **never calls the scheduler**. When work arrives, the timer ISR's tick sets
+  `need_resched` (either a sleeper was woken, or idle saw a non-empty queue), and the
+  ISR's safe point preempts idle. Idle stays out of the run queue, as in §2.
+- **Idle is reachable only once interrupts are live.** Before then nothing could ever
+  wake it, so the pre-interrupt self-tests keep boot runnable by yielding rather than
+  blocking.
+- **`sleep_ticks(n)`** blocks the caller until at least `n` scheduler ticks have passed,
+  and `scheduler_tick` wakes due sleepers. The bookkeeping is the pure, host-tested
+  `ferrous_sched::SleepQueue`:
+  - a sleeper is never woken before `registration_tick + n`;
+  - a sleeper that is due but has not reached its `Block` switch yet is retried on the
+    next tick, so no wakeup is lost;
+  - an early `wake()` cancels the pending deadline, so no stale deadline lingers;
+  - the tracked earliest deadline makes a tick with nothing due O(1).
+
+  This is the first source of work that an interrupt can create, and it is what lets
+  the idle path be tested end to end.
+- **Idle time** is the idle task's own `cpu_ticks`. `idle_ticks()` and `idle_percent()`
+  (relative to `scheduler_ticks()`) are exposed for future power management, and the
+  idle `hlt` count shows it halts rather than spins.
+- **Preemptions are counted when they are decided** (`preemption_count()`, incremented
+  in `schedule` for `Preempt`). The earlier ISR-side counter only incremented once the
+  *preempted* task was resumed, so it missed preemptions whose victim had not run again
+  yet (such as idle). That counter is removed.
 
 ---
 
@@ -237,3 +273,4 @@ switch. `scheduler_tick()` is O(1). Only `remove` of a queued task is O(n), boun
   - kernel tasks use the permanent kernel root captured at `init`, not whatever root is active at `spawn`;
   - `init`'s boot-stack contract is specified (alignment and lifetime);
   - the idle wording is clarified: a wake or tick *requests* a reschedule, and does not switch.
+- 2026-12-09: Amended (still Accepted; implemented with #74). §5 adds the permanent idle task (an IF check, then `hlt`, never calling the scheduler), timed sleep (`sleep_ticks` with the host-tested `SleepQueue`), idle-time accounting, and decision-time preemption counting

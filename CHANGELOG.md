@@ -237,8 +237,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - `arch::x86_64::interrupts`:
   - one asm stub per PIC line, plus `irq_dispatch`;
   - the timer path charges a tick, sends EOI, then `preempt_if_needed()`;
-  - `ticks()` uptime, plus preemption, spurious, unexpected and
-    user-mode IRQ counters;
+  - `ticks()` uptime, plus spurious, unexpected and user-mode IRQ
+    counters (the ISR preemption counter was later replaced by
+    `scheduler::preemption_count`, Phase 2.2.5);
   - a build-time `compile_error!` if the kernel is ever built with SSE,
     because the stubs skip FXSAVE on the soft-float assumption
 - **GS invariant:** ring-0 `GS_BASE` is always `CpuLocal`. `cpu::init`
@@ -270,6 +271,52 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   initially *missed*: GS flips parity per IRQ and low memory stays
   writable, so it was caught only once the entry-point GS assertions were
   added
+
+#### Phase 2.2.5 - Idle Task and Timed Sleep (ADR-0004 §5)
+- `sched::idle::idle_task`: the permanent idle task. It asserts IF = 1
+  (panicking on what would otherwise be a silent deadlock), counts the
+  halt, runs `hlt`, and loops. It never calls the scheduler: the timer ISR
+  preempts it once work exists. `idle_halts()` shows it halts rather than
+  spins
+- `scheduler::init(boot_stack, idle_stack)` installs that idle task itself;
+  the custom idle entry parameter is removed
+- `scheduler::sleep_ticks(n)`: blocks until at least `n` scheduler ticks
+  have passed; `scheduler_tick` wakes due sleepers, and `wake()` cancels a
+  pending sleep. Observability: `scheduler_ticks()`, `idle_ticks()`,
+  `idle_percent()` and `is_queued()`
+- `ferrous_sched::SleepQueue<N>`: pure, host-tested sleep bookkeeping, with
+  13 tests. A sleeper is never woken early (including by a scan that
+  another due sleeper triggers); a due sleeper that has not blocked yet is
+  retried on the next tick; a cancelled sleep never fires; a tick with
+  nothing due is O(1)
+- **Fixed:** the timer-preemption counter added in #75 incremented in the
+  ISR only after `preempt_if_needed` returned, which happens when the
+  *preempted* task is resumed. It therefore missed preemptions whose victim
+  had not run again. `scheduler::preemption_count()` now counts at decision
+  time, and the ISR counter is removed
+- **Fixed:** the boot kernel stack grew from 64 KiB to 128 KiB. With the
+  sleep table, debug-build `Option<Scheduler>` temporaries pushed the boot
+  path into the guard page (a clean #PF, as designed)
+- Scheduler self-tests (pre-interrupt) no longer use a test idle that
+  woke boot. Boot waits by yielding, so idle is never needed before
+  interrupts are live. Switch counts are re-derived (21.1: 16; 21.2: 9);
+  21.3 asserts idle was never queued or run; 21.5 parks a task before
+  enablement, and timer check 22.5 resumes it to verify its interrupt
+  intent
+- Boot smoke test 23.1–23.5 (interrupts live):
+  - boot sleeps 20 ticks with nothing else runnable, and idle runs 20 of
+    them;
+  - the timer wakes boot and preempts idle;
+  - idle executes `hlt` 20 times in 20 ticks (one per IRQ, so not
+    spinning);
+  - idle is never queued, and idle time is reported.
+- Mutation-tested:
+  - a busy-spinning idle is caught (637,567 loops in 20 ticks);
+  - so is waking a sleeper before it has blocked;
+  - and a tick that never wakes sleepers, which hangs the harness.
+  Waking a sleeper one tick early was *initially missed*: the O(1)
+  early-exit hid the per-slot boundary check. A two-sleeper test now
+  catches it
 
 #### Documentation and Tooling
 - README badges: CI, Release, CodeQL, latest release version, license,

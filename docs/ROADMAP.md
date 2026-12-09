@@ -182,7 +182,7 @@ Every milestone must advance these core goals:
 | 2.2.2 Basic Round-Robin Scheduler | #73 | Complete (ADR-0004; timer preemption live with #75) | Critical |
 | 2.2.3 Context Switching (assembly + Rust) | #72 | Complete (ADR-0008) | Critical |
 | 2.2.4 Timer Interrupts (PIT/APIC) | #75 | Complete (ADR-0009: PIC + PIT at 100 Hz; LAPIC timer is Phase 3) | High |
-| 2.2.5 Idle Task | #74 | Not Started | High |
+| 2.2.5 Idle Task | #74 | Complete (ADR-0004 §5: HLT idle, `sleep_ticks`, idle-time accounting) | High |
 
 **Dependencies:** 2.1.1 (task structures) must be complete.
 
