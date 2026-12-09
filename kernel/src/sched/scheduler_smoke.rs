@@ -1,29 +1,33 @@
 //! Boot self-test for the round-robin scheduler (Phase 2.2.2, ADR-0004).
 //!
-//! The boot path becomes `BOOT_TASK`. In each scenario it spawns workers
-//! and then **blocks**, so the workers run under the real scheduler. When
-//! they have all exited the run queue is empty, so the scheduler falls back
-//! to the idle task. The test's idle body plays the part of the interrupt
-//! that, in production, would wake a blocked task: it records that it ran
-//! and wakes boot, which resumes and checks the results.
+//! Runs **before interrupts are live**. The boot path becomes `BOOT_TASK`.
+//! In each scenario it spawns workers and then waits by **yielding** until
+//! they have exited, so it stays runnable and the run queue is never empty.
+//! The idle task must therefore never run here: with interrupts off it
+//! would have nothing to wake it (it panics if chosen). The idle task
+//! itself is tested once interrupts are on (`idle_smoke`).
 //!
 //! Checks:
 //! - 21.1 round-robin: three yielding tasks interleave in strict FIFO order.
 //! - 21.2 time slice: two busy tasks driving `scheduler_tick` (standing in
-//!   for the timer ISR, #75) are preempted after exactly
-//!   `TIME_SLICE_TICKS` ticks each, and CPU time is charged per task.
-//! - 21.3 idle: idle runs only when the queue is empty, once per scenario.
-//! - 21.4 block / wake / exit, and a lone yield or idle safe point performs
-//!   no context switch (`sys_yield` relies on this today).
+//!   for the timer ISR) are preempted after exactly `TIME_SLICE_TICKS`
+//!   ticks each, and CPU time is charged per task.
+//! - 21.3 idle: installed, never queued, and never needed so far.
+//! - 21.4 typed wake errors, and a lone yield or safe point performs no
+//!   context switch (`sys_yield` relies on this).
+//! - 21.5 a task blocks (parks) before interrupts are live; the timer test
+//!   resumes it afterwards to check its interrupt intent (ADR-0009 §4).
 
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
+use super::idle::idle_halts;
 use super::scheduler::{
-    block_current, context_switch_count, cpu_ticks, current_task, exit_current, init,
+    block_current, context_switch_count, cpu_ticks, current_task, exit_current, init, is_queued,
     preempt_if_needed, runnable_count, scheduler_tick, spawn, task_state, wake, yield_now,
-    KernelStack, BOOT_TASK, TIME_SLICE_TICKS,
+    KernelStack, SchedError, BOOT_TASK, IDLE_TASK, MAX_TASKS, TIME_SLICE_TICKS,
 };
+use crate::arch::x86_64::cpu::interrupts_enabled;
 use crate::task::{TaskId, TaskState};
 
 /// Interior-mutable cell for test-only statics.
@@ -66,7 +70,7 @@ impl StackSlot {
 }
 
 static IDLE_STACK: StackSlot = StackSlot::new();
-static WORKER_STACKS: [StackSlot; 5] = [const { StackSlot::new() }; 5];
+static WORKER_STACKS: [StackSlot; 6] = [const { StackSlot::new() }; 6];
 
 /// Event log: one byte per scheduling-relevant step.
 const LOG_CAPACITY: usize = 128;
@@ -113,37 +117,55 @@ fn runs(events: &[u8], out: &mut [(u8, usize); 16]) -> usize {
 // Task bodies
 // ---------------------------------------------------------------------------
 
-/// Whether interrupts were enabled the last time the test idle task ran.
-/// Idle last switched out *before* interrupts went live, so this proves its
-/// saved intent was not frozen at the boot-time IF = 0 (ADR-0009 §4).
-static IDLE_SAW_INTERRUPTS_ENABLED: AtomicBool = AtomicBool::new(false);
-
-/// See [`IDLE_SAW_INTERRUPTS_ENABLED`].
-pub(super) fn idle_saw_interrupts_enabled() -> bool {
-    IDLE_SAW_INTERRUPTS_ENABLED.load(Ordering::Relaxed)
-}
-
-/// Idle (test variant): runs only when the queue is empty. It records 'I',
-/// wakes boot (as an interrupt would in production), then yields to it.
-fn test_idle() -> ! {
-    loop {
-        IDLE_SAW_INTERRUPTS_ENABLED.store(
-            crate::arch::x86_64::cpu::interrupts_enabled(),
-            Ordering::Relaxed,
-        );
-        assert_eq!(runnable_count(), 0, "idle ran while tasks were runnable");
-        record(b'I');
-        wake(BOOT_TASK).expect("boot is blocked while workers run");
+/// Yield until every task in `ids` has exited. Boot stays runnable while it
+/// waits, so the run queue never empties and idle is never needed.
+fn wait_until_exited(ids: &[TaskId]) {
+    while !ids
+        .iter()
+        .all(|&id| task_state(id) == Some(TaskState::Exiting))
+    {
         yield_now();
     }
 }
 
+/// The task parked in 21.5 (a TaskId as u64; u64::MAX = none).
+static PARKED_TASK: AtomicU64 = AtomicU64::new(u64::MAX);
+/// Set by the parked task once resumed: was IF = 1 when it ran again?
+static PARKED_RESUMED_WITH_IF: AtomicBool = AtomicBool::new(false);
+/// Set by the parked task once resumed.
+static PARKED_RESUMED: AtomicBool = AtomicBool::new(false);
+
+/// The task 21.5 parked before interrupts were live.
+pub(super) fn parked_task() -> TaskId {
+    let raw = PARKED_TASK.load(Ordering::Acquire);
+    assert_ne!(raw, u64::MAX, "no task was parked");
+    TaskId::new(raw)
+}
+
+/// `Some(IF state)` once the parked task has been resumed and run.
+pub(super) fn parked_task_resumed_with_interrupts() -> Option<bool> {
+    PARKED_RESUMED
+        .load(Ordering::Acquire)
+        .then(|| PARKED_RESUMED_WITH_IF.load(Ordering::Acquire))
+}
+
+/// Blocks before interrupts are live (its switch-out saves its interrupt
+/// intent then). When the timer test wakes it, it records whether it came
+/// back with interrupts enabled, then exits.
+fn parked_pre_live() -> ! {
+    block_current();
+    PARKED_RESUMED_WITH_IF.store(interrupts_enabled(), Ordering::Release);
+    PARKED_RESUMED.store(true, Ordering::Release);
+    exit_current()
+}
+
 const RR_ROUNDS: usize = 3;
-/// Context switches in 21.1: boot->first worker, one per yield
-/// (3 tasks x RR_ROUNDS), one per exit (3), and idle->boot.
-const RR_EXPECTED_SWITCHES: u64 = 1 + 3 * RR_ROUNDS as u64 + 3 + 1;
+/// Context switches in 21.1. Boot waits by yielding, so each round is
+/// boot -> A -> B -> C -> boot (4 switches) x RR_ROUNDS, then boot's last
+/// yield resumes A, and the three exits hand on A -> B -> C -> boot.
+const RR_EXPECTED_SWITCHES: u64 = 4 * RR_ROUNDS as u64 + 1 + 3;
 /// Context switches in 21.2 (derivation at the assertion).
-const SLICE_EXPECTED_SWITCHES: u64 = 8;
+const SLICE_EXPECTED_SWITCHES: u64 = 9;
 
 fn rr_worker(tag: u8) -> ! {
     for _ in 0..RR_ROUNDS {
@@ -205,13 +227,7 @@ fn busy_q() -> ! {
 /// On any failed check.
 pub unsafe fn smoke_test(boot_stack_bottom: *mut u8, boot_stack_top: *mut u8) {
     log::info!("Scheduler smoke test (Phase 2.2.2)");
-    init(
-        boot_stack_bottom,
-        boot_stack_top,
-        test_idle,
-        IDLE_STACK.take(),
-    )
-    .expect("scheduler init");
+    init(boot_stack_bottom, boot_stack_top, IDLE_STACK.take()).expect("scheduler init");
     assert_eq!(current_task(), Some(BOOT_TASK));
     let mut log = [0u8; LOG_CAPACITY];
     let mut run = [(0u8, 0usize); 16];
@@ -223,16 +239,16 @@ pub unsafe fn smoke_test(boot_stack_bottom: *mut u8, boot_stack_top: *mut u8) {
         spawn(rr_c, WORKER_STACKS[2].take()).expect("spawn C"),
     ];
     let switches_before = context_switch_count();
-    block_current(); // resumes when idle wakes us
-                     // boot->A, 9 yields, 3 exits, idle->boot. An extra or missing switch
-                     // (e.g. a yield that did not rotate) changes this count.
+    wait_until_exited(&ids);
+    // An extra or missing switch (e.g. a yield that did not rotate) changes
+    // this count (derivation at RR_EXPECTED_SWITCHES).
     assert_eq!(
         context_switch_count() - switches_before,
         RR_EXPECTED_SWITCHES,
         "round-robin made the wrong number of context switches"
     );
     let len = take_events(&mut log);
-    assert_eq!(&log[..len], b"ABCABCABCI", "round-robin order");
+    assert_eq!(&log[..len], b"ABCABCABC", "round-robin order");
     for id in ids {
         assert_eq!(
             task_state(id),
@@ -248,12 +264,13 @@ pub unsafe fn smoke_test(boot_stack_bottom: *mut u8, boot_stack_top: *mut u8) {
     let p = spawn(busy_p, WORKER_STACKS[3].take()).expect("spawn P");
     let q = spawn(busy_q, WORKER_STACKS[4].take()).expect("spawn Q");
     let switches_before = context_switch_count();
-    block_current();
-    // boot->P, P->Q, Q->P, P->Q (four slice ends), Q->P (Q's second slice
-    // end), P exits->Q, Q exits->idle, idle->boot. If Q missed its final
-    // preemption it would simply exit (cpu_ticks already 20), giving the
-    // same event runs and tick totals but only 7 switches, so this count is
-    // what proves every slice end was enforced.
+    wait_until_exited(&[p, q]);
+    // boot yields -> P; P's slice ends -> Q; Q's slice ends -> boot; boot
+    // yields -> P; P's second slice ends -> Q; Q's second slice ends ->
+    // boot; boot yields -> P, which exits -> Q, which exits -> boot: 9. If
+    // Q missed its final preemption it would simply exit (cpu_ticks already
+    // 20), giving the same event runs and tick totals but a different
+    // count, so this count is what proves every slice end was enforced.
     assert_eq!(
         context_switch_count() - switches_before,
         SLICE_EXPECTED_SWITCHES,
@@ -264,13 +281,7 @@ pub unsafe fn smoke_test(boot_stack_bottom: *mut u8, boot_stack_top: *mut u8) {
     let slice = TIME_SLICE_TICKS as usize;
     assert_eq!(
         &run[..n],
-        &[
-            (b'P', slice),
-            (b'Q', slice),
-            (b'P', slice),
-            (b'Q', slice),
-            (b'I', 1)
-        ],
+        &[(b'P', slice), (b'Q', slice), (b'P', slice), (b'Q', slice),],
         "each task must run exactly one slice before preemption"
     );
     assert_eq!(cpu_ticks(p), Some(BUSY_TICKS));
@@ -279,13 +290,28 @@ pub unsafe fn smoke_test(boot_stack_bottom: *mut u8, boot_stack_top: *mut u8) {
         "[OK] 21.2) time slice: preempted after exactly {TIME_SLICE_TICKS} ticks; {BUSY_TICKS} ticks charged per task"
     );
 
-    // 21.3: idle ran exactly once per scenario, only with an empty queue
-    // (test_idle asserts that), and the run queue is empty now.
+    // 21.3: the idle task exists but was never needed (boot stayed runnable),
+    // and it is never in the run queue.
     assert_eq!(runnable_count(), 0);
-    log::info!("[OK] 21.3) idle: ran only when the queue was empty (once per scenario)");
+    assert!(!is_queued(IDLE_TASK), "idle must never be queued");
+    assert_eq!(task_state(IDLE_TASK), Some(TaskState::Ready));
+    assert_eq!(cpu_ticks(IDLE_TASK), Some(0));
+    assert_eq!(
+        idle_halts(),
+        0,
+        "idle must not run before interrupts are live"
+    );
+    log::info!(
+        "[OK] 21.3) idle: installed, never queued, and not needed before interrupts are live"
+    );
 
-    // 21.4: block/wake brought boot back; a lone yield or idle safe point is
-    // a no-op (no switch), which `sys_yield` relies on today.
+    // 21.4: wake errors are typed; a lone yield or safe point is a no-op (no
+    // switch), which `sys_yield` relies on.
+    assert_eq!(wake(BOOT_TASK), Err(SchedError::NotBlocked));
+    assert_eq!(
+        wake(TaskId::new(MAX_TASKS as u64 + 1)),
+        Err(SchedError::NoSuchTask)
+    );
     assert_eq!(current_task(), Some(BOOT_TASK));
     assert_eq!(task_state(BOOT_TASK), Some(TaskState::Running));
     let switches = context_switch_count();
@@ -296,7 +322,17 @@ pub unsafe fn smoke_test(boot_stack_bottom: *mut u8, boot_stack_top: *mut u8) {
         switches,
         "a lone task must not switch"
     );
-    log::info!("[OK] 21.4) block/wake/exit verified; a lone yield performs no context switch");
+    log::info!("[OK] 21.4) wake errors typed; a lone yield performs no context switch");
+
+    // 21.5: park a task (blocked) before interrupts are live.
+    let parked = spawn(parked_pre_live, WORKER_STACKS[5].take()).expect("spawn parked task");
+    yield_now(); // it runs, blocks itself, and boot resumes (boot was queued)
+    assert_eq!(task_state(parked), Some(TaskState::Blocked));
+    PARKED_TASK.store(parked.as_u64(), Ordering::Release);
+    log::info!(
+        "[OK] 21.5) task {} parked (blocked) before interrupts are live",
+        parked.as_u64()
+    );
 
     log::info!("Scheduler smoke test complete");
 }

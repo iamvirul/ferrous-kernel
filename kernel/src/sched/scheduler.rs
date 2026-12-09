@@ -24,7 +24,7 @@
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use ferrous_sched::{RoundRobin, RunQueueError, SwitchReason};
+use ferrous_sched::{RoundRobin, RunQueueError, SleepQueue, SwitchReason};
 
 use super::switch::{init_kernel_task_context, switch_to};
 use super::RUN_QUEUE_CAPACITY;
@@ -142,12 +142,49 @@ struct Scheduler {
     /// kernel task runs under it, so a task can never cache a process root
     /// that might later be destroyed (`TaskControlBlock::new` contract).
     kernel_root: u64,
+    /// Scheduler time: the number of `scheduler_tick` calls since `init`.
+    ticks: u64,
+    /// Sleeping tasks, by slot (pure, host-tested: `ferrous_sched`).
+    sleepers: SleepQueue<MAX_TASKS>,
+}
+
+impl Scheduler {
+    /// Wake every sleeper whose deadline has passed and that has actually
+    /// blocked (ADR-0004 §5). The rules (never early; a due sleeper that has
+    /// not blocked yet is retried next tick; O(1) when nothing is due) live
+    /// in `SleepQueue` and are unit-tested there.
+    fn wake_due_sleepers(&mut self) {
+        let Self {
+            sleepers,
+            policy,
+            ticks,
+            ..
+        } = self;
+        sleepers.wake_due(
+            *ticks,
+            |slot| task_state(TaskId::new(slot as u64)) == Some(TaskState::Blocked),
+            |slot| make_ready(policy, TaskId::new(slot as u64)),
+        );
+    }
+}
+
+/// Blocked -> Ready, then admit. The caller holds the scheduler lock and has
+/// checked the task is blocked.
+fn make_ready(policy: &mut RoundRobin<TaskId, RUN_QUEUE_CAPACITY>, id: TaskId) {
+    transition(id, TaskState::Blocked, TaskState::Ready);
+    // A blocked task is neither running nor queued, so this cannot collide.
+    policy
+        .admit(id)
+        .unwrap_or_else(|e: RunQueueError| panic!("scheduler: wake {id:?}: {e:?}"));
 }
 
 static SCHEDULER: IrqSpinLock<Option<Scheduler>> = IrqSpinLock::new(None);
 
 /// Context switches performed (observability).
 static CONTEXT_SWITCHES: AtomicU64 = AtomicU64::new(0);
+/// Preemptions (`Preempt` switches) decided, counted at decision time, so a
+/// preemption counts even if the preempted task is never resumed.
+static PREEMPTIONS: AtomicU64 = AtomicU64::new(0);
 
 /// Install `stack` as task `slot`'s kernel stack, running `entry` (or, for
 /// the boot task, already running on it: `entry = None`), under the
@@ -174,8 +211,10 @@ unsafe fn install(slot: usize, bottom: *mut u8, top: *mut u8, root: u64, entry: 
 }
 
 /// Start scheduling, with the caller (the boot path, running on
-/// `boot_stack_bottom .. boot_stack_top`) as [`BOOT_TASK`] and `idle_entry`
-/// as [`IDLE_TASK`], the task that runs whenever nothing else is runnable.
+/// `boot_stack_bottom .. boot_stack_top`) as [`BOOT_TASK`], and the
+/// permanent idle task ([`super::idle::idle_task`], running on
+/// `idle_stack`) as [`IDLE_TASK`], the task that runs whenever nothing else
+/// is runnable.
 ///
 /// # Errors
 ///
@@ -194,7 +233,6 @@ unsafe fn install(slot: usize, bottom: *mut u8, top: *mut u8, root: u64, entry: 
 pub unsafe fn init(
     boot_stack_bottom: *mut u8,
     boot_stack_top: *mut u8,
-    idle_entry: fn() -> !,
     idle_stack: &'static mut KernelStack,
 ) -> Result<(), SchedError> {
     let mut sched = SCHEDULER.lock();
@@ -222,13 +260,15 @@ pub unsafe fn init(
         idle.start,
         idle.end,
         kernel_root,
-        Some(idle_entry),
+        Some(super::idle::idle_task),
     );
     transition(BOOT_TASK, TaskState::Ready, TaskState::Running);
     *sched = Some(Scheduler {
         policy: RoundRobin::new(BOOT_TASK, IDLE_TASK, TIME_SLICE_TICKS),
         next_free_slot: 2,
         kernel_root,
+        ticks: 0,
+        sleepers: SleepQueue::new(),
     });
     Ok(())
 }
@@ -296,6 +336,12 @@ pub fn context_switch_count() -> u64 {
     CONTEXT_SWITCHES.load(Ordering::Relaxed)
 }
 
+/// Preemptions performed since boot: switches away from a task whose slice
+/// expired, or from idle once work arrived (timer ISR or explicit safe point).
+pub fn preemption_count() -> u64 {
+    PREEMPTIONS.load(Ordering::Relaxed)
+}
+
 // ---------------------------------------------------------------------------
 // Entry points
 // ---------------------------------------------------------------------------
@@ -323,6 +369,8 @@ pub fn scheduler_tick() -> bool {
     let Some(sched) = guard.as_mut() else {
         return false;
     };
+    sched.ticks += 1;
+    sched.wake_due_sleepers();
     let current = sched.policy.current();
     with_tcb(current, TaskControlBlock::charge_tick);
     sched.policy.tick()
@@ -363,16 +411,68 @@ pub fn block_current() {
 pub fn wake(id: TaskId) -> Result<(), SchedError> {
     let mut guard = SCHEDULER.lock();
     let sched = guard.as_mut().ok_or(SchedError::NotInitialized)?;
-    let woken = with_tcb(id, |t| {
-        t.try_transition(TaskState::Blocked, TaskState::Ready)
-    })
-    .ok_or(SchedError::NoSuchTask)?;
-    woken.map_err(|_| SchedError::NotBlocked)?;
-    // A blocked task is neither running nor queued, so this cannot collide.
-    sched
-        .policy
-        .admit(id)
-        .map_err(|e: RunQueueError| -> SchedError { panic!("scheduler: wake {id:?}: {e:?}") })
+    let state = with_tcb(id, TaskControlBlock::state).ok_or(SchedError::NoSuchTask)?;
+    if state != TaskState::Blocked {
+        return Err(SchedError::NotBlocked);
+    }
+    // An early wake cancels any pending sleep, so no stale deadline lingers.
+    sched.sleepers.cancel(id.as_u64() as usize);
+    make_ready(&mut sched.policy, id);
+    Ok(())
+}
+
+/// Block the running task for at least `ticks` scheduler ticks; the timer
+/// ISR's [`scheduler_tick`] makes it runnable again (ADR-0004 §5). Returns
+/// immediately for `ticks == 0`. While every task sleeps, the idle task
+/// halts the CPU.
+///
+/// Resolution is one tick: a task may wake up to one tick late (a tick
+/// landing between registration and the block retries next tick).
+///
+/// # Panics
+///
+/// If called by the idle task, before [`init`], or with an interrupt scope
+/// or lock held (like every blocking entry point).
+pub fn sleep_ticks(ticks: u64) {
+    if ticks == 0 {
+        return;
+    }
+    {
+        let mut guard = SCHEDULER.lock();
+        let sched = guard.as_mut().expect("sleep_ticks before scheduler init");
+        let current = sched.policy.current();
+        assert_ne!(current, IDLE_TASK, "the idle task cannot sleep");
+        let now = sched.ticks;
+        sched.sleepers.sleep(current.as_u64() as usize, now, ticks);
+    }
+    schedule(SwitchReason::Block);
+}
+
+/// Scheduler time: `scheduler_tick` calls since [`init`].
+pub fn scheduler_ticks() -> u64 {
+    SCHEDULER.lock().as_ref().map_or(0, |s| s.ticks)
+}
+
+/// Ticks charged to the idle task (time the CPU spent halted).
+pub fn idle_ticks() -> u64 {
+    cpu_ticks(IDLE_TASK).unwrap_or(0)
+}
+
+/// Idle time as a whole percentage of all scheduler ticks (0 before any
+/// tick), for future power management (issue #74).
+pub fn idle_percent() -> u64 {
+    match scheduler_ticks() {
+        0 => 0,
+        total => idle_ticks() * 100 / total,
+    }
+}
+
+/// `true` if task `id` is waiting in the run queue.
+pub fn is_queued(id: TaskId) -> bool {
+    SCHEDULER
+        .lock()
+        .as_ref()
+        .is_some_and(|s| s.policy.is_queued(id))
 }
 
 /// Terminate the running task. It is never scheduled again; its TCB slot
@@ -420,6 +520,9 @@ fn schedule(reason: SwitchReason) {
         transition(decision.prev, TaskState::Running, prev_state);
         transition(decision.next, TaskState::Ready, TaskState::Running);
         CONTEXT_SWITCHES.fetch_add(1, Ordering::Relaxed);
+        if reason == SwitchReason::Preempt {
+            PREEMPTIONS.fetch_add(1, Ordering::Relaxed);
+        }
         (
             tcb_ptr(decision.prev).expect("prev exists"),
             tcb_ptr(decision.next).expect("next exists"),

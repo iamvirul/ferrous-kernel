@@ -40,8 +40,6 @@ compile_error!(
 
 /// Timer interrupts since `enable_interrupts` (uptime in ticks).
 static TICKS: AtomicU64 = AtomicU64::new(0);
-/// Context switches performed from the timer ISR (preemptions).
-static TIMER_PREEMPTIONS: AtomicU64 = AtomicU64::new(0);
 /// Spurious IRQ7 / IRQ15 deliveries (expected occasionally; not errors).
 static SPURIOUS_IRQS: AtomicU64 = AtomicU64::new(0);
 /// IRQs on lines that should be masked (a bug if non-zero).
@@ -52,11 +50,6 @@ static USER_MODE_IRQS: AtomicU64 = AtomicU64::new(0);
 /// Timer ticks since interrupts were enabled. Read by any subsystem.
 pub fn ticks() -> u64 {
     TICKS.load(Ordering::Relaxed)
-}
-
-/// Preemptions triggered by the timer interrupt.
-pub fn timer_preemptions() -> u64 {
-    TIMER_PREEMPTIONS.load(Ordering::Relaxed)
 }
 
 /// Spurious IRQ7/IRQ15 deliveries seen.
@@ -231,9 +224,9 @@ fn timer_interrupt() {
     // SAFETY: IRQ0 is the line being serviced.
     unsafe { pic::send_eoi(pic::IRQ_TIMER) };
     // Safe point: no scope and no lock held (preempt_if_needed asserts it).
-    let before = crate::sched::scheduler::context_switch_count();
+    // Preemptions are counted by the scheduler when it decides them
+    // (`scheduler::preemption_count`), not here: if this switches away, this
+    // code only continues once the *preempted* task is resumed, which may be
+    // much later or never.
     crate::sched::scheduler::preempt_if_needed();
-    if crate::sched::scheduler::context_switch_count() != before {
-        TIMER_PREEMPTIONS.fetch_add(1, Ordering::Relaxed);
-    }
 }

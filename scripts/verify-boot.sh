@@ -255,8 +255,9 @@ EXPECTED_STRINGS=(
     "Scheduler smoke test (Phase 2.2.2)"
     "[OK] 21.1) round-robin: 3 tasks x 3 yields in strict FIFO order (ABCABCABC)"
     "[OK] 21.2) time slice: preempted after exactly 10 ticks; 20 ticks charged per task"
-    "[OK] 21.3) idle: ran only when the queue was empty (once per scenario)"
-    "[OK] 21.4) block/wake/exit verified; a lone yield performs no context switch"
+    "[OK] 21.3) idle: installed, never queued, and not needed before interrupts are live"
+    "[OK] 21.4) wake errors typed; a lone yield performs no context switch"
+    "parked (blocked) before interrupts are live"
     "[OK] Scheduler smoke test complete"
 
     # Phase 2.2.4 — timer interrupts; interrupts stay on from here onward
@@ -266,7 +267,7 @@ EXPECTED_STRINGS=(
     "[OK] 22.2) timer ticking at 100 Hz (PIT divisor 11932)"
     "[OK] 22.3) hlt woken by the timer: 10 ticks elapsed while halted"
     "[OK] 22.4) real preemption: 2 non-yielding tasks preempted by the timer"
-    "[OK] 22.5) per-task interrupt intent: idle, last switched out pre-enable, now runs with IF=1"
+    "[OK] 22.5) per-task interrupt intent: a task parked pre-enable resumes with IF=1"
     "[OK] Timer interrupt smoke test complete"
 
     # Phase 2.1.4 — Kernel / User Mode Transition
