@@ -3,7 +3,8 @@
 //! The arch entry stub (`arch::x86_64::syscall`) saves user state, switches
 //! to the kernel stack, and calls [`dispatch`]. Its return value is placed
 //! in the user's RAX. Numbers, errors, and pointer rules come from the
-//! shared `ferrous-syscall` ABI crate.
+//! shared `ferrous-syscall` ABI crate. Capability syscalls (4–8) live in
+//! [`cap`] (ADR-0011).
 //!
 //! # Interim semantics (until the scheduler, Phase 2.2.2)
 //!
@@ -12,6 +13,7 @@
 //! - `sys_exit` logs the exit code and halts: with a single task and no
 //!   scheduler, nothing else can run.
 
+pub mod cap;
 pub mod user_memory;
 
 use ferrous_syscall::{
@@ -38,6 +40,11 @@ pub unsafe fn dispatch(number: u64, args: RawArgs) -> u64 {
         Ok(SyscallNumber::Exit) => sys_exit(exit_code_from_arg(args[0])),
         Ok(SyscallNumber::Yield) => sys_yield(),
         Ok(SyscallNumber::Log) => sys_log(args[0], args[1]),
+        Ok(SyscallNumber::CapInfo) => cap::sys_cap_info(args[0]),
+        Ok(SyscallNumber::CapDerive) => cap::sys_cap_derive(args[0], args[1]),
+        Ok(SyscallNumber::CapDelegate) => cap::sys_cap_delegate(args[0], args[1], args[2]),
+        Ok(SyscallNumber::CapRevoke) => cap::sys_cap_revoke(args[0]),
+        Ok(SyscallNumber::CapRemove) => cap::sys_cap_remove(args[0]),
         Err(error) => Err(error),
     };
     if let Err(error) = result {

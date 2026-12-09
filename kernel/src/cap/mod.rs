@@ -36,7 +36,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 pub use derivation_smoke::smoke_test as derivation_smoke_test;
 pub use ferrous_cap::{
     CapEntry, CapError, CapHandle, Capability, CapabilityTable, DerivationTree, NodeId, ObjectId,
-    ObjectRef, ObjectType, Rights, Slot, CAP_TABLE_SLOTS,
+    ObjectRef, ObjectType, Rights, Slot, CAP_TABLE_SLOTS, RECEIVED_LIMIT,
 };
 pub use smoke::smoke_test;
 
@@ -55,6 +55,14 @@ static DERIVATION_TREE: IrqSpinLock<DerivationTree<DERIVATION_NODES>> =
 /// monitoring.
 pub fn live_nodes() -> usize {
     DERIVATION_TREE.lock().live_nodes()
+}
+
+/// Whether a new entry is the owner's or was delegated in by another
+/// process (ADR-0011 §4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    Own,
+    Received,
 }
 
 /// The kernel heap could not provide a capability table.
@@ -115,8 +123,9 @@ pub fn mint_into(
 /// - Any lookup error from `src`, including [`CapError::Revoked`].
 /// - [`CapError::InsufficientRights`] if the source lacks
 ///   [`Rights::GRANT`] or `rights ⊄ source rights`.
-/// - [`CapError::TreeFull`] or [`CapError::TableFull`] (nothing is left
-///   half-created).
+/// - [`CapError::TreeFull`], [`CapError::TableFull`], or
+///   [`CapError::ReceiveQuotaFull`] if another process's table already holds
+///   its quota of received capabilities. Nothing is left half-created.
 pub fn delegate(
     src: &CapabilitySpace,
     handle: CapHandle,
@@ -124,8 +133,15 @@ pub fn delegate(
     rights: Rights,
 ) -> Result<CapHandle, CapError> {
     let parent = src.lookup_entry(handle)?;
+    // Delegating to another process counts against its received quota;
+    // delegating to yourself is your own entry (ADR-0011 §4).
+    let origin = if src.owner == dst.owner {
+        Origin::Own
+    } else {
+        Origin::Received
+    };
     let result = if parent.capability().rights().contains(Rights::GRANT) {
-        dst.insert_child(parent, rights)
+        dst.insert_child(parent, rights, origin)
     } else {
         Err(CapError::InsufficientRights)
     };
@@ -145,7 +161,7 @@ pub fn delegate(
 
 /// Build a fresh capability table directly in heap memory.
 ///
-/// `Box::new` would build the ~7 KiB table on the stack first in debug
+/// `Box::new` would build the 8 KiB table on the stack first in debug
 /// builds, and `Box::new_uninit` aborts on allocation failure, so the table
 /// is allocated by hand and each slot is written in place (ADR-0005 §4).
 ///
@@ -154,7 +170,7 @@ pub fn delegate(
 /// [`OutOfMemory`] if the heap cannot satisfy the allocation.
 fn new_table() -> Result<Box<CapabilityTable>, OutOfMemory> {
     let layout = Layout::new::<CapabilityTable>();
-    // SAFETY: `layout` has non-zero size (the table is 7 KiB).
+    // SAFETY: `layout` has non-zero size (the table is 8 KiB).
     let raw = unsafe { alloc(layout) };
     if raw.is_null() {
         return Err(OutOfMemory);
@@ -246,7 +262,7 @@ impl CapabilitySpace {
     /// [`CapError::TreeFull`] or [`CapError::TableFull`].
     pub fn derive(&self, handle: CapHandle, rights: Rights) -> Result<CapHandle, CapError> {
         let parent = self.lookup_entry(handle)?;
-        let result = self.insert_child(parent, rights);
+        let result = self.insert_child(parent, rights, Origin::Own);
         match result {
             Ok(child) => log::trace!(
                 "cap.derive pid={} handle={:#x} -> {:#x} rights={:#x}",
@@ -314,6 +330,17 @@ impl CapabilitySpace {
         result
     }
 
+    /// The process this space belongs to.
+    pub fn owner(&self) -> ProcessId {
+        self.owner
+    }
+
+    /// Number of occupied slots holding capabilities delegated in by other
+    /// processes (ADR-0011 §4).
+    pub fn received(&self) -> usize {
+        self.table.lock().received_count()
+    }
+
     /// Number of occupied slots. Revoked entries count until they are
     /// touched or swept (ADR-0010 §4).
     pub fn occupied(&self) -> usize {
@@ -346,22 +373,35 @@ impl CapabilitySpace {
     }
 
     /// Create a child of `parent` with `rights` and store it here. Rolls the
-    /// node back if the table is full.
-    fn insert_child(&self, parent: CapEntry, rights: Rights) -> Result<CapHandle, CapError> {
+    /// node back if the table (or its received quota) is full.
+    fn insert_child(
+        &self,
+        parent: CapEntry,
+        rights: Rights,
+        origin: Origin,
+    ) -> Result<CapHandle, CapError> {
         if !parent.capability().rights().contains(rights) {
             return Err(CapError::InsufficientRights);
         }
         let cap = new_capability(parent.capability().object(), rights)?;
         let node = DERIVATION_TREE.lock().create_child(parent.node())?;
-        self.insert_entry(CapEntry::new(cap, node))
+        let entry = match origin {
+            Origin::Own => CapEntry::new(cap, node),
+            Origin::Received => CapEntry::received(cap, node),
+        };
+        self.insert_entry(entry)
     }
 
     /// Store `entry`, sweeping revoked entries before giving up on a full
-    /// table. On failure the entry's node is released, so nothing leaks.
+    /// table or received quota. On failure the entry's node is released, so
+    /// nothing leaks.
     fn insert_entry(&self, entry: CapEntry) -> Result<CapHandle, CapError> {
         let mut table = self.table.lock();
         let mut result = table.insert(entry);
-        if result == Err(CapError::TableFull) {
+        if matches!(
+            result,
+            Err(CapError::TableFull | CapError::ReceiveQuotaFull)
+        ) {
             let tree = DERIVATION_TREE.lock();
             let swept = table.retain(|node| tree.is_live(node));
             drop(tree);
