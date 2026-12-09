@@ -277,12 +277,20 @@ EXPECTED_STRINGS=(
 
     # Phase 2.3.1 — capability data structures (ADR-0005)
     "Capability data structure smoke test (Phase 2.3.1)"
-    "[OK] 24.1) table built in place on the heap (256 slots, 5120 bytes); new process has 0 capabilities"
+    "[OK] 24.1) table built in place on the heap (256 slots, 7168 bytes); new process has 0 capabilities"
     "[OK] 24.2) insert/check round trip; wrong type and missing rights denied"
     "[OK] 24.3) null handle and slot 0 are inert"
     "[OK] 24.4) stale handle rejected after slot reuse (slot 1: generation 1 -> 2)"
     "[OK] 24.5) table full at 255 capabilities; reserved handle bits rejected; all denials counted"
     "[OK] Capability data structure smoke test complete"
+
+    # Phase 2.3.2 — capability derivation, delegation and revocation (ADR-0010)
+    "Capability derivation smoke test (Phase 2.3.2)"
+    "[OK] 25.1) derive: same-table child with fewer rights; escalation denied"
+    "[OK] 25.2) delegate: denied without GRANT; chain A -> B -> C built"
+    "[OK] 25.3) revoke from the middle: B and C lose access, A keeps its capabilities"
+    "[OK] 25.4) remove keeps delegated children; revoking the root reaches them (4 revoked)"
+    "[OK] Capability derivation smoke test complete"
 
     # Phase 2.1.4 — Kernel / User Mode Transition
     "Kernel/user mode transition smoke test (Phase 2.1.4)"
@@ -310,6 +318,8 @@ EXPECTED_PATTERNS=(
     "\\[OK\\] 23\\.2\\) timer interrupt woke boot and preempted idle"
     "\\[OK\\] 23\\.3\\) hlt: idle halted the CPU [0-9]+ times over [0-9]+ ticks \\(not spinning\\)"
     "\\[OK\\] 23\\.5\\) idle time: [1-9][0-9]*% of [0-9]+ scheduler ticks"
+    # Phase 2.3.2: the baseline depends on earlier boot steps.
+    "\\[OK\\] 25\\.5\\) no leaked derivation nodes \\([0-9]+ live after teardown\\)"
 )
 
 # sys_log output is compiled out of release kernels (ADR-0007), so the

@@ -17,7 +17,9 @@
 //!   handle bits are rejected; every denial was counted.
 
 use super::CAP_TABLE_SLOTS;
-use super::{mint, new_table, CapError, CapHandle, ObjectId, ObjectRef, ObjectType, Rights};
+use super::{
+    live_nodes, mint_into, new_table, CapError, CapHandle, ObjectId, ObjectRef, ObjectType, Rights,
+};
 use crate::task::{Process, ProcessId};
 
 /// A pid no other boot test uses.
@@ -34,6 +36,8 @@ const ENDPOINT: ObjectRef = ObjectRef::Endpoint(ObjectId::new(0, 1));
 pub fn smoke_test() {
     log::info!("Capability data structure smoke test (Phase 2.3.1)");
 
+    let nodes_before = live_nodes();
+
     // 24.1
     let table = new_table().expect("heap must provide a capability table");
     assert!(table.is_pristine(), "in-place table is not fresh");
@@ -49,8 +53,8 @@ pub fn smoke_test() {
     );
 
     // 24.2
-    let send_recv = mint(ENDPOINT, Rights::READ | Rights::WRITE).expect("valid rights");
-    let handle = caps.insert(send_recv).expect("insert into an empty table");
+    let send_recv = Rights::READ | Rights::WRITE;
+    let handle = mint_into(caps, ENDPOINT, send_recv).expect("mint into an empty table");
     assert_eq!(
         caps.check(handle, ObjectType::Endpoint, Rights::WRITE),
         Ok(ENDPOINT)
@@ -73,11 +77,11 @@ pub fn smoke_test() {
 
     // 24.4
     caps.remove(handle).expect("remove a live capability");
-    let reused = caps.insert(send_recv).expect("reinsert");
+    let reused = mint_into(caps, ENDPOINT, send_recv).expect("mint again");
     assert_eq!(reused.index(), handle.index(), "lowest free slot is reused");
     assert_ne!(reused, handle);
     assert_eq!(caps.lookup(handle), Err(CapError::StaleHandle));
-    assert_eq!(caps.lookup(reused), Ok(send_recv));
+    assert_eq!(caps.lookup(reused).map(|c| c.rights()), Ok(send_recv));
     log::info!(
         "[OK] 24.4) stale handle rejected after slot reuse (slot {}: generation {} -> {})",
         handle.index(),
@@ -86,8 +90,13 @@ pub fn smoke_test() {
     );
 
     // 24.5
-    while caps.insert(send_recv).is_ok() {}
+    while mint_into(caps, ENDPOINT, send_recv).is_ok() {}
     assert_eq!(caps.occupied(), CAP_TABLE_SLOTS - 1);
+    assert_eq!(
+        live_nodes() - nodes_before,
+        caps.occupied(),
+        "one derivation node per capability: the failed mint must not leak one"
+    );
     assert_eq!(
         CapHandle::from_raw(1 << 48),
         Err(CapError::InvalidHandle),

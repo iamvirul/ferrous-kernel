@@ -1866,6 +1866,11 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
             ferrous_kernel::cap::smoke_test();
             serial_write_str("[OK] Capability data structure smoke test complete\r\n");
 
+            // Phase 2.3.2 — capability derivation, delegation, revocation (ADR-0010).
+            serial_write_str("\r\n[...] Capability derivation smoke test (Phase 2.3.2)\r\n");
+            ferrous_kernel::cap::derivation_smoke_test();
+            serial_write_str("[OK] Capability derivation smoke test complete\r\n");
+
             // ---------------------------------------------------------------
             // Step 17: Kernel / User Mode Transition smoke test (Phase 2.1.4)
             //

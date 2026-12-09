@@ -15,6 +15,7 @@
 //! | [`Rights`] | Fixed rights bits with per-type validity masks |
 //! | [`CapHandle`] | User-space name for a slot: index + slot generation |
 //! | [`CapabilityTable`] | Fixed 256-slot per-process table; slot 0 is null |
+//! | [`DerivationTree`] / [`NodeId`] | Who was derived from whom; bounded revocation (ADR-0010) |
 //! | [`CapError`] | Every way a capability operation can fail |
 //!
 //! # Unforgeability
@@ -30,16 +31,18 @@
 extern crate std;
 
 mod capability;
+mod derivation;
 mod handle;
 mod object;
 mod rights;
 mod table;
 
 pub use capability::Capability;
+pub use derivation::{DerivationTree, NodeId};
 pub use handle::CapHandle;
 pub use object::{ObjectId, ObjectRef, ObjectType};
 pub use rights::Rights;
-pub use table::{CapabilityTable, Slot, CAP_TABLE_SLOTS};
+pub use table::{CapEntry, CapabilityTable, Slot, CAP_TABLE_SLOTS};
 
 /// Errors returned by capability operations (ADR-0005 §6).
 ///
@@ -71,11 +74,16 @@ pub enum CapError {
     InsufficientRights = 8,
     /// The object's generation no longer matches: the object was destroyed.
     ObjectGone = 9,
+    /// The capability's derivation node is dead: it, or an ancestor, was
+    /// revoked (ADR-0010).
+    Revoked = 10,
+    /// No free derivation-tree node is left (ADR-0010).
+    TreeFull = 11,
 }
 
 impl CapError {
     /// Number of variants; sizes per-error counters.
-    pub const COUNT: usize = 10;
+    pub const COUNT: usize = 12;
 
     /// Every variant, in discriminant order (`ALL[e.index()] == e`).
     pub const ALL: [CapError; Self::COUNT] = [
@@ -89,6 +97,8 @@ impl CapError {
         CapError::WrongType,
         CapError::InsufficientRights,
         CapError::ObjectGone,
+        CapError::Revoked,
+        CapError::TreeFull,
     ];
 
     /// Dense index in `0..COUNT`, for per-error counters.
