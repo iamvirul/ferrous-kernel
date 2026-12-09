@@ -155,9 +155,9 @@ The privileged kernel core consists of six major subsystems:
 - Revocation is always possible
 
 **Core Abstractions**:
-- `Capability` - Opaque capability token (cryptographically secure)
-- `CapabilitySpace` - Per-process capability table
-- `CapabilityRef` - Reference-counted capability handle
+- `Capability` - Kernel-only value: typed object reference (`ObjectRef`) plus a `Rights` mask; never visible to user space
+- `CapabilityTable` - Fixed 256-slot per-process table; slot 0 is the permanent null slot
+- `CapHandle` - Opaque user-space handle: slot index plus slot generation, so stale handles are rejected
 - `Resource` - Resource tagged with capability requirements
 
 **Capability Types**:
@@ -173,6 +173,7 @@ The privileged kernel core consists of six major subsystems:
 
 **Related Documents**:
 - Detailed design: `docs/CAPABILITY_SYSTEM.md` (Phase 0 deliverable)
+- Data structures: [ADR-0005](adr/ADR-0005-capability-data-structures.md) (capability value, per-process table, handles, generations)
 
 ---
 
@@ -293,7 +294,7 @@ Ferrous provides a capability-based system call interface:
 
 **Capability Isolation**:
 - Processes cannot access resources without capabilities
-- Capabilities cannot be forged (cryptographically secure)
+- Capabilities cannot be forged: they live only in kernel-held per-process tables, and user space holds only handles into its own table (ADR-0005)
 - Cross-process capability transfer is explicit and audited
 
 ### Service Isolation
