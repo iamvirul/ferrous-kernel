@@ -316,6 +316,26 @@ pub fn current_task() -> Option<TaskId> {
     SCHEDULER.lock().as_ref().map(|s| s.policy.current())
 }
 
+/// The process that owns the running task, if the scheduler is initialised.
+/// Capability syscalls derive their caller from this, never from user
+/// input (ADR-0011 §3).
+pub fn current_owner() -> Option<ProcessId> {
+    let id = current_task()?;
+    with_tcb(id, TaskControlBlock::owner_pid)
+}
+
+/// Make `pid` the owner of task `id`.
+///
+/// Kernel-internal and audited: in Phase 2 the only caller is the boot
+/// harness, which runs the ring-3 test program as a registered process.
+///
+/// # Errors
+///
+/// [`SchedError::NoSuchTask`] if `id` does not name a created task.
+pub fn set_owner(id: TaskId, pid: ProcessId) -> Result<(), SchedError> {
+    with_tcb(id, |t| t.set_owner_pid(pid)).ok_or(SchedError::NoSuchTask)
+}
+
 /// Number of Ready tasks waiting for the CPU.
 pub fn runnable_count() -> usize {
     SCHEDULER.lock().as_ref().map_or(0, |s| s.policy.queued())

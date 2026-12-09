@@ -112,6 +112,8 @@ pub enum ProcessStateError {
 pub enum ProcessCreateError {
     /// The kernel heap could not provide the process's capability table.
     OutOfMemory,
+    /// The process registry is full (`registry::MAX_PROCESSES`).
+    TableFull,
 }
 
 impl From<OutOfMemory> for ProcessCreateError {

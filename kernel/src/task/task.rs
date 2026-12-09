@@ -289,8 +289,10 @@ pub struct TaskControlBlock {
     pub priority: TaskPriority,
     /// Remaining time-slice in scheduler ticks (decremented by the timer ISR).
     pub time_slice: u32,
-    /// ID of the [`Process`](super::Process) that owns this task.
-    pub owner_pid: ProcessId,
+    /// ID of the [`Process`](super::Process) that owns this task. Atomic so
+    /// the kernel can reassign it through the shared task table
+    /// (`scheduler::set_owner`, ADR-0011 §3).
+    owner_pid: AtomicU64,
     /// Physical address of the PML4 this task runs under (its CR3 value).
     ///
     /// Cached from the owning process's address space at creation, so a
@@ -367,7 +369,7 @@ impl TaskControlBlock {
             state: AtomicU8::new(TaskState::Ready as u8),
             priority,
             time_slice: Self::DEFAULT_TIME_SLICE,
-            owner_pid,
+            owner_pid: AtomicU64::new(owner_pid.as_u64()),
             page_table_root,
             fpu: FpuState::initial(),
             cpu_ticks: AtomicU64::new(0),
@@ -427,6 +429,17 @@ impl TaskControlBlock {
         self.cpu_ticks.load(Ordering::Relaxed)
     }
 
+    /// The process that owns this task; capability syscalls act on its
+    /// capability space (ADR-0011).
+    pub fn owner_pid(&self) -> ProcessId {
+        ProcessId::new(self.owner_pid.load(Ordering::Acquire))
+    }
+
+    /// Reassign the owning process (kernel only; see `scheduler::set_owner`).
+    pub fn set_owner_pid(&self, pid: ProcessId) {
+        self.owner_pid.store(pid.as_u64(), Ordering::Release);
+    }
+
     /// Charge one timer tick to this task (scheduler only).
     pub(crate) fn charge_tick(&self) {
         self.cpu_ticks.fetch_add(1, Ordering::Relaxed);
@@ -453,7 +466,7 @@ impl core::fmt::Debug for TaskControlBlock {
             .field("state", &self.state())
             .field("priority", &self.priority)
             .field("time_slice", &self.time_slice)
-            .field("owner_pid", &self.owner_pid)
+            .field("owner_pid", &self.owner_pid())
             .field("stack_size", &self.stack_size())
             .finish()
     }
