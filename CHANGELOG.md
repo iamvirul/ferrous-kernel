@@ -318,6 +318,40 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   early-exit hid the per-slot boundary check. A two-sleeper test now
   catches it
 
+#### Phase 2.3.1 - Capability Data Structures (ADR-0005)
+- `ferrous-cap` (`lib/cap`): a new pure, `no_std`, `unsafe`-free crate.
+  `Capability` is a typed `ObjectRef` plus `Rights`: 16 bytes, `Copy`,
+  pointer-free, and only mintable through `Capability::new`. Also:
+  - `ObjectId { index, generation }` and `ObjectType`;
+  - `Rights` with the fixed bits READ, WRITE, EXECUTE, GRANT and CONTROL,
+    a per-type validity mask, and reserved bits rejected;
+  - `CapHandle(u64)`: a 16-bit index plus a 32-bit slot generation, with
+    reserved bits rejected and `0` as the null handle;
+  - `CapError`.
+- `CapabilityTable`: 256 fixed slots, with slot 0 a permanent null slot.
+  - `insert` takes the lowest free slot.
+  - `lookup` and `remove` check the index, generation and occupancy.
+  - `remove` bumps the slot generation, so stale handles are rejected
+    even after the slot is reused.
+  - A slot whose generation would wrap is retired, never reused.
+- `kernel::cap::CapabilitySpace`: the per-process table behind an
+  `IrqSpinLock`, built in place on the heap without a stack temporary, with
+  a fallible allocation. It provides `check` (lookup plus `require`, with
+  the capability copied out before the lock is released), per-error
+  denial counters, and `cap.insert` / `cap.remove` / `cap.denied` trace
+  events. `kernel::cap::mint` is the single minting entry point.
+- `Process` now owns a `CapabilitySpace`. `Process::new` returns
+  `Result<_, ProcessCreateError>`, and out of memory is an error, not a
+  panic.
+- Boot smoke test 24.1–24.5: the heap-built table is pristine; insert and
+  check work; the null handle is inert; a stale handle is rejected after
+  slot reuse; the table holds 255 capabilities, then reports full; and
+  every denial is counted.
+- 35 host tests. Eleven mutants of the table invariants were all caught:
+  no generation bump, slot 0 allocatable, no retirement, missing null,
+  stale, reserved-bit, rights-mask or `require` checks, and live
+  generation 0.
+
 #### Documentation and Tooling
 - README badges: CI, Release, CodeQL, latest release version, license,
   Rust language, and architecture

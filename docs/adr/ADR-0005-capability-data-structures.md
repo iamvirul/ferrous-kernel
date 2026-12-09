@@ -1,6 +1,6 @@
 # ADR-0005: Capability Data Structures
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Date:** 2026-12-09  
 **Deciders:** iamvirul  
 **Tags:** phase-2, capabilities, security, cap-table
@@ -170,7 +170,7 @@ pub struct CapabilityTable { slots: [Slot; CAP_TABLE_SLOTS] }
 
 | Operation | Behaviour | Cost |
 |-----------|-----------|------|
-| `init(&mut MaybeUninit<Self>)` | Writes every slot in place. Slot 0 is null with generation 0; all others are empty with generation 1. | O(n) |
+| in-place construction | The table is `repr(transparent)` over `[Slot; 256]`. Writing `Slot::initial(i)` to every element gives a fresh table: slot 0 null at generation 0, all others empty at generation 1. `is_pristine()` verifies this. | O(n) |
 | `insert(cap) -> Result<CapHandle, CapError>` | Uses the **lowest** free slot ≥ 1 and returns its handle. Returns `TableFull` if none is free. | O(n) |
 | `lookup(handle) -> Result<&Capability, CapError>` | Checks the index, the generation and occupancy. | O(1) |
 | `remove(handle) -> Result<Capability, CapError>` | Clears the slot and increments its generation. | O(1) |
@@ -198,8 +198,9 @@ pub struct CapabilityTable { slots: [Slot; CAP_TABLE_SLOTS] }
 - **Allocation failure.** A failed allocation is a process-creation error, not a panic.
   `Box::new_uninit` aborts on OOM, and `Box::try_new_uninit` is unstable on our stable
   toolchain. The kernel therefore calls `alloc::alloc::alloc(Layout::new::<CapabilityTable>())`
-  itself. A null result returns `Err(OutOfMemory)`. Otherwise it runs `init` through the
-  pointer and takes ownership with `Box::from_raw`. This lives in a single audited
+  itself. A null result returns `Err(OutOfMemory)`. Otherwise it writes
+  `Slot::initial(i)` to each element (20 bytes at a time) and takes ownership with
+  `Box::from_raw`. This lives in a single audited
   constructor, `kernel/src/cap/`'s `new_table()`.
 
 ### 5. Handles: `CapHandle(u64)`
@@ -250,8 +251,9 @@ pub enum CapError {
 
 ### 7. Authorization path and kernel integration
 
-`Process` gains `capabilities: IrqSpinLock<Box<CapabilityTable>>`. The per-process lock is
-"the owning process locked" from #76. A capability-checked syscall does the following:
+`Process` gains a `CapabilitySpace` (`kernel/src/cap/`). It wraps an
+`IrqSpinLock<Box<CapabilityTable>>` together with the owner's pid and per-error denial
+counters. Its lock is "the owning process locked" from #76. A capability-checked syscall does the following:
 
 1. Decode the `CapHandle` (boundary validation).
 2. Lock the caller's table, `lookup`, **copy the `Capability` out** (16 bytes), and
@@ -456,13 +458,19 @@ guarantee at runtime with far less machinery. Typed helper methods recover reada
 
 **Unsafe Code:**
 - **`new_table()` in the kernel is the only `unsafe` in the design.** It performs a raw
-  `alloc` with the table's own `Layout`, then calls `init` on the pointer reborrowed as
-  `&mut MaybeUninit<CapabilityTable>` (valid for uninitialised memory), then calls `Box::from_raw`. Its invariants are:
+  `alloc` with the table's own `Layout`, writes `Slot::initial(i)` to each of the 256
+  `Slot` elements, then calls `Box::from_raw`. Its invariants are:
   - the pointer is non-null and was allocated with `Layout::new::<CapabilityTable>()`
     from the global allocator, which is the allocator `Box` frees with;
-  - `init` writes every slot before the `Box` exists.
-- The `init` invariant is verified by a host test that initializes over a buffer
-  pre-filled with `0xAA` and checks every slot.
+  - `CapabilityTable` is `#[repr(transparent)]` over `[Slot; CAP_TABLE_SLOTS]`, so the
+    allocation holds exactly 256 contiguous `Slot`s;
+  - every element is written before the `Box` exists.
+- The result is checked by `debug_assert!(table.is_pristine())` in `new_table()`, and in
+  every build by boot check 24.1.
+- *As built:* the pure crate cannot write slot-by-slot into uninitialised memory without
+  `unsafe` (which it forbids). The proposed `init(&mut MaybeUninit<Self>)` was therefore
+  replaced by the public, opaque `Slot::initial(i)` plus the documented
+  `repr(transparent)` layout.
 - Nothing else needs `unsafe`: capabilities contain no pointers, and tables are plain
   arrays.
 
@@ -508,19 +516,19 @@ guarantee at runtime with far less machinery. Typed helper methods recover reada
 
 ## Implementation Plan
 
-- [ ] `lib/cap`: types, `CapabilityTable` operations, compile-time size assertions, and
-  host tests. The tests cover the null-slot invariants, lowest-free insertion, a full
+- [x] `lib/cap`: types, `CapabilityTable` operations, compile-time size assertions, and
+  host tests (35 tests, with each invariant mutation-tested). The tests cover the null-slot invariants, lowest-free insertion, a full
   table, generation increments, stale and reserved-bit handles, wrap retirement, the
   rights validity masks and `require`.
-- [ ] `kernel/src/cap/`: a `capabilities` field on `Process`, in-place boxed construction,
+- [x] `kernel/src/cap/`: a `CapabilitySpace` field on `Process`, in-place boxed construction,
   and tracing for insert, remove and denied.
-- [ ] Boot self-test (next free step). It inserts until the table is full, removes and
+- [x] Boot self-test (step 24). It inserts until the table is full, removes and
   reinserts to show a stale handle is rejected, and shows the null handle and slot 0 are
   inert. It is wired into `scripts/verify-boot.sh`.
 - [x] Docs (in this ADR's PR): the ADR index, the ROADMAP ADR table and 2.3.1 status,
   and pointers in `CAPABILITY_SYSTEM.md` and `ARCHITECTURE.md` to this ADR replacing the
   cryptographic-ID and global-table text.
-- [ ] Docs (implementation PR): the CHANGELOG entry and marking 2.3.1 complete in the
+- [x] Docs (implementation PR): the CHANGELOG entry and marking 2.3.1 complete in the
   ROADMAP.
 
 ---
@@ -565,6 +573,11 @@ guarantee at runtime with far less machinery. Typed helper methods recover reada
 ## Status History
 
 - 2026-12-09: Created (Status: Proposed)
+- 2026-12-09: Accepted (PR #176). Implemented in `lib/cap` (`ferrous-cap`: the pure
+  types and table, 35 host tests) and `kernel/src/cap/` (`CapabilitySpace`, `mint`, the
+  in-place `new_table`). `Process::new` is now fallible (`ProcessCreateError::OutOfMemory`).
+  Validated in QEMU in debug and release builds by boot checks 24.1–24.5. Each table
+  invariant was mutation-tested.
 
 ---
 
@@ -580,5 +593,5 @@ guarantee at runtime with far less machinery. Typed helper methods recover reada
 ## Approval
 
 - **Proposed by:** iamvirul on 2026-12-09
-- **Accepted by:** —
+- **Accepted by:** iamvirul on 2026-12-09 (PR #176)
 - **Reviewed by:** —

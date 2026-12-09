@@ -275,6 +275,15 @@ EXPECTED_STRINGS=(
     "[OK] 23.4) idle task never queued"
     "[OK] Idle task smoke test complete"
 
+    # Phase 2.3.1 — capability data structures (ADR-0005)
+    "Capability data structure smoke test (Phase 2.3.1)"
+    "[OK] 24.1) table built in place on the heap (256 slots, 5120 bytes); new process has 0 capabilities"
+    "[OK] 24.2) insert/check round trip; wrong type and missing rights denied"
+    "[OK] 24.3) null handle and slot 0 are inert"
+    "[OK] 24.4) stale handle rejected after slot reuse (slot 1: generation 1 -> 2)"
+    "[OK] 24.5) table full at 255 capabilities; reserved handle bits rejected; all denials counted"
+    "[OK] Capability data structure smoke test complete"
+
     # Phase 2.1.4 — Kernel / User Mode Transition
     "Kernel/user mode transition smoke test (Phase 2.1.4)"
     "[OK] 17.1) GDT + TSS loaded (DPL=3 segments active)"

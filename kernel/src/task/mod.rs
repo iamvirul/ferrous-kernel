@@ -25,7 +25,7 @@ pub mod elf;
 pub mod process;
 pub mod task;
 
-pub use process::{Process, ProcessId, ProcessState, ProcessStateError};
+pub use process::{Process, ProcessCreateError, ProcessId, ProcessState, ProcessStateError};
 pub use task::{
     FpuState, RegisterState, TaskControlBlock, TaskId, TaskPriority, TaskState, TaskStateError,
 };
@@ -110,7 +110,7 @@ pub fn smoke_test() {
     log::info!("[OK] 14.5) TaskControlBlock: construction and atomic CAS");
 
     // 14.6 — Process construction and task registration
-    let mut proc = Process::new(ProcessId::new(1));
+    let mut proc = Process::new(ProcessId::new(1)).expect("process creation");
     assert_eq!(proc.state(), ProcessState::Active);
     assert_eq!(proc.task_count(), 0);
 
@@ -125,7 +125,7 @@ pub fn smoke_test() {
     );
 
     // 14.7 — Process task list capacity enforced
-    let mut full_proc = Process::new(ProcessId::new(2));
+    let mut full_proc = Process::new(ProcessId::new(2)).expect("process creation");
     for i in 0..MAX_TASKS_PER_PROCESS {
         full_proc
             .add_task(TaskId::new(i as u64))

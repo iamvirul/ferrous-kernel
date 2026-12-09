@@ -15,6 +15,7 @@
 extern crate alloc;
 
 pub mod arch;
+pub mod cap;
 pub mod drivers;
 pub mod logger;
 pub mod memory;
