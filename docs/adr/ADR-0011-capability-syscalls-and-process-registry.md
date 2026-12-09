@@ -1,6 +1,6 @@
 # ADR-0011: Capability System Calls and the Process Registry
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Date:** 2026-12-09  
 **Deciders:** iamvirul  
 **Tags:** phase-2, capabilities, syscalls, process
@@ -380,15 +380,15 @@ denial counters.
 
 ## Implementation Plan
 
-- [ ] `ferrous-syscall`: numbers, errnos, rights decoding and info packing, with host
+- [x] `ferrous-syscall`: numbers, errnos, rights decoding and info packing, with host
   tests.
-- [ ] Process registry, `set_owner` and `current()`, with a boot self-test.
-- [ ] Capability syscall handlers and the errno mapping, with the uniform revoked-handle
+- [x] Process registry, `set_owner` and `current()`, with a boot self-test.
+- [x] Capability syscall handlers and the errno mapping, with the uniform revoked-handle
   rule (§5).
-- [ ] Received-entry flag and `RECEIVED_LIMIT` quota on cross-process `delegate` (§4),
+- [x] Received-entry flag and `RECEIVED_LIMIT` quota on cross-process `delegate` (§4),
   host-tested, with a boot check that a flooded target can still derive.
-- [ ] Ring-3 test program: the derive → delegate → revoke round trip, and the error cases.
-- [ ] Docs: mark this ADR Accepted; add the numbers to ADR-0007's table; update the
+- [x] Ring-3 test program: the derive → delegate → revoke round trip, and the error cases.
+- [x] Docs: mark this ADR Accepted; add the numbers to ADR-0007's table; update the
   ROADMAP and the CHANGELOG.
 
 ---
@@ -424,6 +424,25 @@ denial counters.
 ## Status History
 
 - 2026-12-09: Created (Status: Proposed)
+- 2026-12-09: Accepted (PR #180). Implemented in:
+  - `ferrous-syscall`: numbers 4–8; `ESRCH`/`EBADF`/`EACCES`/`ENFILE`/`EMFILE`;
+    `decode_rights_arg`; `pack_cap_info`.
+  - `ferrous-cap`: received entries, `RECEIVED_LIMIT` and `CapError::ReceiveQuotaFull`.
+    Slots grow to 32 bytes, so a table is 8 KiB.
+  - `kernel/src/task/registry.rs`.
+  - `scheduler::{set_owner, current_owner}`, with an atomic TCB owner.
+  - `kernel/src/syscall/cap.rs`.
+
+  Validated in QEMU in debug and release builds:
+  - boot checks 26.1–26.6 cover the registry, the caller taken from the scheduler, the
+    quota and its recovery, the errno table, the handlers, and the absence of any
+    ambient fallback;
+  - the ring-3 program, running as a registered process, passes checks 15–31: the
+    derive → delegate → revoke round trip and every error case.
+
+  Mutation tests caught every mutant tried: 6 in the pure crates, and 8 in the kernel,
+  each run through a full QEMU boot. One kernel mutant, an ambient fallback to
+  process 1, initially survived; check 26.6 was added to catch it.
 
 ---
 
@@ -436,5 +455,5 @@ denial counters.
 ## Approval
 
 - **Proposed by:** iamvirul on 2026-12-09
-- **Accepted by:** —
+- **Accepted by:** iamvirul on 2026-12-09 (PR #180)
 - **Reviewed by:** —

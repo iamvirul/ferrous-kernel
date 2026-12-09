@@ -23,6 +23,7 @@
 
 pub mod elf;
 pub mod process;
+pub mod registry;
 pub mod task;
 
 pub use process::{Process, ProcessCreateError, ProcessId, ProcessState, ProcessStateError};
