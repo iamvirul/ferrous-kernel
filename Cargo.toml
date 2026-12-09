@@ -16,6 +16,7 @@ members = [
     "lib/boot-info",
     "lib/syscall",
     "lib/sched",
+    "lib/cap",
 ]
 resolver = "2"
 

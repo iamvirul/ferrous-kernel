@@ -1,0 +1,110 @@
+//! `ferrous-cap`: capability data structures for Ferrous (Phase 2.3.1,
+//! ADR-0005).
+//!
+//! Pure, `no_std`, `unsafe`-free, and host-testable. The kernel wraps the
+//! table in an interrupt-safe lock, builds it in place on the heap, and adds
+//! tracing (`kernel::cap`). The types themselves have no notion of
+//! concurrency or allocation.
+//!
+//! # Items
+//!
+//! | Item | Purpose |
+//! |------|---------|
+//! | [`Capability`] | Kernel-only value: typed object reference + rights |
+//! | [`ObjectRef`] / [`ObjectId`] / [`ObjectType`] | What a capability names |
+//! | [`Rights`] | Fixed rights bits with per-type validity masks |
+//! | [`CapHandle`] | User-space name for a slot: index + slot generation |
+//! | [`CapabilityTable`] | Fixed 256-slot per-process table; slot 0 is null |
+//! | [`CapError`] | Every way a capability operation can fail |
+//!
+//! # Unforgeability
+//!
+//! There is no conversion from raw bits to a [`Capability`]. User space only
+//! ever holds [`CapHandle`]s, which name slots in its own kernel-held table.
+
+#![no_std]
+#![warn(missing_docs)]
+
+// `#[test]` needs the std harness on the host; the crate itself stays no_std.
+#[cfg(test)]
+extern crate std;
+
+mod capability;
+mod handle;
+mod object;
+mod rights;
+mod table;
+
+pub use capability::Capability;
+pub use handle::CapHandle;
+pub use object::{ObjectId, ObjectRef, ObjectType};
+pub use rights::Rights;
+pub use table::{CapabilityTable, Slot, CAP_TABLE_SLOTS};
+
+/// Errors returned by capability operations (ADR-0005 §6).
+///
+/// The variants stay distinct for tracing and tests. The syscall layer
+/// (2.3.3) maps them to errnos. No variant carries an object identity, so an
+/// error never reveals which object a stale capability used to name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum CapError {
+    /// Reserved handle bits are set, or the index is outside the table.
+    InvalidHandle = 0,
+    /// The null handle was used where a capability is required.
+    Null = 1,
+    /// An attempt to modify slot 0, the permanent null slot.
+    NullSlot = 2,
+    /// The slot is not occupied.
+    EmptySlot = 3,
+    /// The handle's generation does not match the slot: it refers to a
+    /// capability that has since been removed.
+    StaleHandle = 4,
+    /// No free slot is left.
+    TableFull = 5,
+    /// Reserved rights bits are set, or bits that mean nothing for the
+    /// object type.
+    InvalidRights = 6,
+    /// The capability names a different object type than the operation needs.
+    WrongType = 7,
+    /// The capability lacks some of the rights the operation needs.
+    InsufficientRights = 8,
+    /// The object's generation no longer matches: the object was destroyed.
+    ObjectGone = 9,
+}
+
+impl CapError {
+    /// Number of variants; sizes per-error counters.
+    pub const COUNT: usize = 10;
+
+    /// Every variant, in discriminant order (`ALL[e.index()] == e`).
+    pub const ALL: [CapError; Self::COUNT] = [
+        CapError::InvalidHandle,
+        CapError::Null,
+        CapError::NullSlot,
+        CapError::EmptySlot,
+        CapError::StaleHandle,
+        CapError::TableFull,
+        CapError::InvalidRights,
+        CapError::WrongType,
+        CapError::InsufficientRights,
+        CapError::ObjectGone,
+    ];
+
+    /// Dense index in `0..COUNT`, for per-error counters.
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CapError;
+
+    #[test]
+    fn error_indices_are_dense_and_match_all() {
+        for (i, e) in CapError::ALL.iter().enumerate() {
+            assert_eq!(e.index(), i);
+        }
+    }
+}

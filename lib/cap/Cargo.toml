@@ -1,0 +1,19 @@
+[package]
+name = "ferrous-cap"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Capability data structures for Ferrous (ADR-0005), host-testable"
+
+[lib]
+name = "ferrous_cap"
+
+[dependencies]
+# Pure no_std data structures: no dependencies by design.
+
+[lints.rust]
+# Pure data structures: no unsafe code, ever.
+unsafe_code = "forbid"
+warnings = "warn"
