@@ -336,6 +336,11 @@ Invalidate a capability, making it unusable.
 
 **Phase 2 Decision**: Start with Option 2 (generation numbers) for simplicity.
 
+> **Designed in [ADR-0010](adr/ADR-0010-capability-derivation-delegation-revocation.md):**
+> a global derivation tree of generation-tagged nodes. Revoking frees a node's subtree in one
+> bounded, iterative pass. Every lookup checks that its node is still live, so holders in any
+> process lose access immediately, and their slots are cleared lazily.
+
 **Process**:
 1. Increment generation number in kernel capability table
 2. Mark capability as revoked

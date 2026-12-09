@@ -162,7 +162,7 @@ pub struct Capability { object: ObjectRef, rights: Rights }   // fields private
 ```rust
 pub const CAP_TABLE_SLOTS: usize = 256;
 
-struct Slot { generation: u32, cap: Option<Capability> /* + derivation link, 2.3.2 */ }
+struct Slot { generation: u32, cap: Option<Capability> /* + derivation link: a NodeId, ADR-0010 */ }
 pub struct CapabilityTable { slots: [Slot; CAP_TABLE_SLOTS] }
 ```
 
@@ -270,7 +270,9 @@ counters. Its lock is "the owning process locked" from #76. A capability-checked
   step 4 still rejects a destroyed object.
 - **Lock order.** A capability table lock is never held while taking an object table
   lock. Operations that touch two capability tables (delegation, 2.3.2) lock them in
-  ascending `ProcessId` order.
+  ascending `ProcessId` order. *(Amended by [ADR-0010](ADR-0010-capability-derivation-delegation-revocation.md):
+  no operation holds two table locks; delegation locks src, the derivation tree and dst
+  one at a time, and the tree lock always comes after a table lock.)*
 - **Contexts.** Interrupt handlers never touch a capability table.
 - **Observability.** The kernel wrapper, not the pure crate, emits structured events:
   `cap.insert`, `cap.remove` and `cap.denied`. Each carries the pid, the handle, the
