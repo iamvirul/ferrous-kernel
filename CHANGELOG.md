@@ -352,6 +352,56 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stale, reserved-bit, rights-mask or `require` checks, and live
   generation 0.
 
+#### Phase 2.3.2 - Capability Derivation, Delegation and Revocation (ADR-0010)
+- `ferrous_cap::DerivationTree<N>`: a fixed pool of generation-tagged
+  nodes, with no recursion and no allocation. Every capability instance has
+  a node: minted capabilities are roots, and derived or delegated ones are
+  children.
+  - `revoke` frees a node's whole subtree in one iterative pass,
+    O(subtree).
+  - `release`, a plain delete, keeps a node with children as an unheld
+    interior node, so delegated copies survive and stay revocable.
+  - Unheld, childless ancestors are freed by an upward cascade.
+  - A node whose generation would wrap is retired.
+- Table slots now hold a `CapEntry`: the capability plus its `NodeId`.
+  Slots are 28 bytes, so a table is 7 KiB. `retain` sweeps dead entries,
+  and `CapError` gains `Revoked` and `TreeFull`.
+- `kernel::cap`:
+  - a global 4096-node tree;
+  - `mint_into`, the single minting entry point (it replaces `mint` plus a
+    raw `insert`, so there are no untracked copies);
+  - `CapabilitySpace::derive`, which keeps rights ⊆ the parent's and needs
+    no `GRANT` within the same table;
+  - `delegate`, which needs `GRANT` and keeps rights ⊆ the parent's;
+  - `revoke`, which removes the capability and all descendants in every
+    process and returns the subtree size;
+  - `remove`, which deletes one copy only.
+- Lookup checks node liveness, so revoked holders fail with `Revoked` and
+  their slot is cleared on first use. Before reporting `TableFull`, a full
+  table sweeps out revoked entries. A failed insert rolls back its node.
+  Dropping a `CapabilitySpace` releases all its nodes. The lock order is
+  table, then tree, and no operation holds two table locks.
+- Boot smoke test 25.1–25.5:
+  - derive works, and rights escalation is denied;
+  - delegation is denied without `GRANT`, and an A → B → C chain across
+    three processes is built;
+  - revoking from the middle kills B's and C's copies while A's survive,
+    and C's dead slot is cleared lazily;
+  - the delegator's `remove` keeps C working, and revoking the root then
+    reaches it (4 revoked);
+  - the tree returns to its starting node count after teardown.
+
+  24.5 now also checks one node per capability, which catches a leaked node
+  on a failed mint.
+- 58 `ferrous-cap` host tests, including a structural consistency checker
+  and a 4000-deep chain revoke. Twelve tree and table mutants were all
+  caught: no descent, no generation bump, freeing with children, no
+  cascade, no revoke cascade, a broken sibling unlink, a child of a dead
+  node, no retirement, liveness ignoring the generation, and two sweep
+  mutants. Six kernel mutants were all caught by the QEMU boot: no release
+  on `Drop`, no liveness check, no `GRANT` check, no rollback, no subset
+  check, and no release on `remove`.
+
 #### Documentation and Tooling
 - README badges: CI, Release, CodeQL, latest release version, license,
   Rust language, and architecture

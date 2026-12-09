@@ -1,6 +1,6 @@
 # ADR-0010: Capability Derivation, Delegation and Revocation
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Date:** 2026-12-09  
 **Deciders:** iamvirul  
 **Tags:** phase-2, capabilities, security, revocation
@@ -397,21 +397,21 @@ only affect the caller's own slot.
 
 ## Implementation Plan
 
-- [ ] `ferrous-cap`:
+- [x] `ferrous-cap`:
   - `DerivationTree` and `NodeId`, host-tested: allocation and the free list, the
     O(subtree) revocation, the release cascade, unheld interior nodes, generation
     retirement and exhaustion;
   - table slots carry `NodeId`;
   - a `retain` sweep;
   - the new errors.
-- [ ] `kernel/src/cap/`:
+- [x] `kernel/src/cap/`:
   - the global tree;
   - `mint_into`, `derive`, `delegate`, `revoke`, and a liveness-checked
     `lookup`/`check`/`remove`;
   - `Drop`;
   - trace events.
-- [ ] Boot self-test step 25, wired into `scripts/verify-boot.sh`.
-- [ ] Docs: mark this ADR Accepted, and update the ROADMAP and the CHANGELOG.
+- [x] Boot self-test step 25, wired into `scripts/verify-boot.sh`.
+- [x] Docs: mark this ADR Accepted, and update the ROADMAP and the CHANGELOG.
 
 ---
 
@@ -449,6 +449,21 @@ only affect the caller's own slot.
 ## Status History
 
 - 2026-12-09: Created (Status: Proposed)
+- 2026-12-09: Accepted (PR #178). Implemented in:
+  - `ferrous-cap`: `DerivationTree<N>` and `NodeId`; table slots carry a `CapEntry`
+    (capability plus node); a `retain` sweep; `CapError::{Revoked, TreeFull}`. 58 host
+    tests.
+  - `kernel/src/cap/`: a global 4096-node tree; `mint_into`, `derive`, `delegate`,
+    `revoke`; liveness-checked `lookup`/`check`/`remove` with lazy clearing;
+    sweep-on-full; node rollback on failure; `Drop` for `CapabilitySpace`.
+
+  Validated in QEMU in debug and release builds:
+  - boot checks 25.1–25.5 cover a three-process A → B → C chain and the node count
+    returning to baseline;
+  - 24.5 now checks one node per capability.
+
+  Mutation tests caught every mutant tried: 12 in the tree and table, 6 in the kernel
+  layer.
 
 ---
 
@@ -462,5 +477,5 @@ only affect the caller's own slot.
 ## Approval
 
 - **Proposed by:** iamvirul on 2026-12-09
-- **Accepted by:** —
+- **Accepted by:** iamvirul on 2026-12-09 (PR #178)
 - **Reviewed by:** —

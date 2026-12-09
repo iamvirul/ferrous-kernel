@@ -159,7 +159,7 @@ Every milestone must advance these core goals:
 | ADR-0007 | [System Call ABI and Dispatch](adr/ADR-0007-system-call-abi-and-dispatch.md) | Accepted |
 | ADR-0008 | [Context Switch Mechanism](adr/ADR-0008-context-switch-mechanism.md) | Accepted |
 | ADR-0009 | [Timer Interrupts and Preemption (PIC + PIT)](adr/ADR-0009-timer-interrupts.md) | Accepted |
-| ADR-0010 | [Capability Derivation, Delegation and Revocation](adr/ADR-0010-capability-derivation-delegation-revocation.md) | Proposed |
+| ADR-0010 | [Capability Derivation, Delegation and Revocation](adr/ADR-0010-capability-derivation-delegation-revocation.md) | Accepted |
 
 ### Milestones
 
@@ -192,7 +192,7 @@ Every milestone must advance these core goals:
 | Task | Issue | Status | Priority |
 |------|-------|--------|----------|
 | 2.3.1 Capability Data Structures | #76 | Complete (ADR-0005) | Critical |
-| 2.3.2 Capability Derivation and Delegation | #77 | Design proposed (ADR-0010) | Critical |
+| 2.3.2 Capability Derivation and Delegation | #77 | Complete (ADR-0010) | Critical |
 | 2.3.3 Capability-Based Syscalls (grant, revoke, derive) | #78 | Not Started | High |
 | 2.3.4 Initial Capability Space for Processes | #79 | Not Started | High |
 
