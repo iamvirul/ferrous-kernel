@@ -10,12 +10,32 @@ use crate::{CapError, CapHandle, Capability, NodeId};
 pub struct CapEntry {
     capability: Capability,
     node: NodeId,
+    received: bool,
 }
 
 impl CapEntry {
-    /// Pair a capability with its derivation node.
+    /// An entry the owner created (minted, derived, or delegated to itself).
     pub const fn new(capability: Capability, node: NodeId) -> Self {
-        Self { capability, node }
+        Self {
+            capability,
+            node,
+            received: false,
+        }
+    }
+
+    /// An entry delegated in by another process. Counts against
+    /// [`RECEIVED_LIMIT`].
+    pub const fn received(capability: Capability, node: NodeId) -> Self {
+        Self {
+            capability,
+            node,
+            received: true,
+        }
+    }
+
+    /// `true` if another process delegated this entry in.
+    pub const fn is_received(&self) -> bool {
+        self.received
     }
 
     /// The capability.
@@ -32,6 +52,14 @@ impl CapEntry {
 /// Slots per table. Slot 0 is the permanent null slot, so a process can
 /// hold at most `CAP_TABLE_SLOTS - 1` capabilities.
 pub const CAP_TABLE_SLOTS: usize = 256;
+
+/// Most entries a table may hold that were delegated in by *another*
+/// process (ADR-0011 §4). The other `CAP_TABLE_SLOTS - 1 - RECEIVED_LIMIT`
+/// (127) slots can only be filled by the owner, so flooding a process with
+/// delegations can never stop it deriving or receiving minted capabilities.
+pub const RECEIVED_LIMIT: usize = 128;
+
+const _: () = assert!(RECEIVED_LIMIT < CAP_TABLE_SLOTS - 1);
 
 // Handles carry a 16-bit index.
 const _: () = assert!(CAP_TABLE_SLOTS <= 1 << 16);
@@ -93,7 +121,7 @@ impl Slot {
 ///
 /// # Construction
 ///
-/// The table is about 7 KiB, too large to build on a kernel stack. It is
+/// The table is 8 KiB, too large to build on a kernel stack. It is
 /// `#[repr(transparent)]` over `[Slot; CAP_TABLE_SLOTS]`: memory holding
 /// `Slot::initial(i)` at every element `i` is a valid, fresh table. The
 /// kernel builds it that way in heap memory and checks the result with
@@ -109,9 +137,14 @@ impl CapabilityTable {
     ///
     /// # Errors
     ///
-    /// [`CapError::TableFull`] if every non-null, non-retired slot is
-    /// occupied.
+    /// - [`CapError::ReceiveQuotaFull`] if `entry` is received and the table
+    ///   already holds [`RECEIVED_LIMIT`] received entries.
+    /// - [`CapError::TableFull`] if every non-null, non-retired slot is
+    ///   occupied.
     pub fn insert(&mut self, entry: CapEntry) -> Result<CapHandle, CapError> {
+        if entry.received && self.received_count() >= RECEIVED_LIMIT {
+            return Err(CapError::ReceiveQuotaFull);
+        }
         let (index, slot) = self
             .slots
             .iter_mut()
@@ -180,6 +213,14 @@ impl CapabilityTable {
         self.slots.iter().filter_map(|s| s.entry.map(|e| e.node))
     }
 
+    /// Number of occupied slots holding received entries. O(n).
+    pub fn received_count(&self) -> usize {
+        self.slots
+            .iter()
+            .filter(|s| s.entry.is_some_and(|e| e.received))
+            .count()
+    }
+
     /// Number of occupied slots.
     pub fn occupied(&self) -> usize {
         self.slots.iter().filter(|s| s.entry.is_some()).count()
@@ -221,7 +262,7 @@ impl CapabilityTable {
 
 #[cfg(test)]
 mod tests {
-    use super::{CapEntry, CapabilityTable, Slot, CAP_TABLE_SLOTS};
+    use super::{CapEntry, CapabilityTable, Slot, CAP_TABLE_SLOTS, RECEIVED_LIMIT};
     use crate::{CapError, CapHandle, Capability, NodeId, ObjectId, ObjectRef, Rights};
     use std::boxed::Box;
     use std::vec::Vec;
@@ -253,11 +294,11 @@ mod tests {
     }
 
     #[test]
-    fn size_is_seven_kib() {
-        assert_eq!(core::mem::size_of::<Slot>(), 28);
+    fn size_is_eight_kib() {
+        assert_eq!(core::mem::size_of::<Slot>(), 32);
         assert_eq!(
             core::mem::size_of::<CapabilityTable>(),
-            28 * CAP_TABLE_SLOTS
+            32 * CAP_TABLE_SLOTS
         );
     }
 
@@ -468,5 +509,61 @@ mod tests {
         let mut nodes: Vec<_> = t.nodes().map(|n| n.index()).collect();
         nodes.sort_unstable();
         assert_eq!(nodes, std::vec![1, 2, 3]);
+    }
+
+    fn received(n: u32) -> CapEntry {
+        let own = endpoint(n);
+        CapEntry::received(own.capability(), own.node())
+    }
+
+    #[test]
+    fn received_entries_are_counted() {
+        let mut t = fresh();
+        t.insert(endpoint(1)).unwrap();
+        let r = t.insert(received(2)).unwrap();
+        assert!(t.lookup(r).unwrap().is_received());
+        assert_eq!(t.received_count(), 1);
+        t.remove(r).unwrap();
+        assert_eq!(t.received_count(), 0, "removal stops the count");
+    }
+
+    #[test]
+    fn received_quota_is_enforced_and_leaves_owner_slots() {
+        let mut t = fresh();
+        for n in 0..RECEIVED_LIMIT as u32 {
+            t.insert(received(n)).unwrap();
+        }
+        assert_eq!(t.insert(received(999)), Err(CapError::ReceiveQuotaFull));
+        // The owner still has every remaining slot.
+        let own = (1..CAP_TABLE_SLOTS - RECEIVED_LIMIT)
+            .map(|n| t.insert(endpoint(n as u32)))
+            .filter(Result::is_ok)
+            .count();
+        assert_eq!(own, CAP_TABLE_SLOTS - 1 - RECEIVED_LIMIT);
+        assert_eq!(t.insert(endpoint(0)), Err(CapError::TableFull));
+    }
+
+    #[test]
+    fn freeing_a_received_slot_reopens_the_quota() {
+        let mut t = fresh();
+        let handles: Vec<_> = (0..RECEIVED_LIMIT as u32)
+            .map(|n| t.insert(received(n)).unwrap())
+            .collect();
+        assert_eq!(t.retain(|node| node.index() != 5), 1);
+        assert!(t.insert(received(7)).is_ok(), "one received slot reopened");
+        assert_eq!(t.insert(received(8)), Err(CapError::ReceiveQuotaFull));
+        t.remove(handles[0]).unwrap();
+        assert!(t.insert(received(9)).is_ok());
+    }
+
+    #[test]
+    fn quota_failure_leaves_the_table_unchanged() {
+        let mut t = fresh();
+        for n in 0..RECEIVED_LIMIT as u32 {
+            t.insert(received(n)).unwrap();
+        }
+        let before = t.occupied();
+        assert!(t.insert(received(1)).is_err());
+        assert_eq!(t.occupied(), before);
     }
 }
