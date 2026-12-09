@@ -292,6 +292,16 @@ EXPECTED_STRINGS=(
     "[OK] 25.4) remove keeps delegated children; revoking the root reaches them (4 revoked)"
     "[OK] Capability derivation smoke test complete"
 
+    # Phase 2.3.3 — capability syscalls and the process registry (ADR-0011)
+    "Capability syscall smoke test (Phase 2.3.3)"
+    "[OK] 26.1) registry: monotonic pids, lookup, unregister, no reuse"
+    "[OK] 26.2) caller from the scheduler: kernel task has no capabilities; set_owner works"
+    "[OK] 26.3) received quota: delegation 129 refused (EMFILE); target still derives; revoking reopens it"
+    "[OK] 26.4) all 13 capability errors map to their errnos"
+    "[OK] 26.5) handlers validate arguments; remove of a revoked handle is EBADF"
+    "[OK] 26.6) a kernel task cannot use a registered process's live capability"
+    "[OK] Capability syscall smoke test complete"
+
     # Phase 2.1.4 — Kernel / User Mode Transition
     "Kernel/user mode transition smoke test (Phase 2.1.4)"
     "[OK] 17.1) GDT + TSS loaded (DPL=3 segments active)"
@@ -299,9 +309,10 @@ EXPECTED_STRINGS=(
     "[OK] 17.3) User code + stack pages mapped"
 
     # Phase 2.1.5 — System call interface. The ring-3 program checks every
-    # syscall result itself and exits with code 0 only if all 13 checks
+    # syscall result itself and exits with code 0 only if all 30 checks
     # passed (a non-zero code names the failing check), so this line proves
-    # the dispatcher, the error encoding, and repeated SYSCALL/SYSRET.
+    # the dispatcher, the error encoding, repeated SYSCALL/SYSRET, and
+    # (checks 15-31, ADR-0011) the capability syscalls run as process N.
     "System call interface smoke test (Phase 2.1.5)"
     "[OK] 18.1) Ring-3 syscall test program loaded"
     "sys_exit: process exited with code 0"
@@ -320,6 +331,8 @@ EXPECTED_PATTERNS=(
     "\\[OK\\] 23\\.5\\) idle time: [1-9][0-9]*% of [0-9]+ scheduler ticks"
     # Phase 2.3.2: the baseline depends on earlier boot steps.
     "\\[OK\\] 25\\.5\\) no leaked derivation nodes \\([0-9]+ live after teardown\\)"
+    # Phase 2.3.3: pids depend on how many processes earlier steps created.
+    "\\[OK\\] 18\\.2\\) Ring-3 program runs as process [1-9][0-9]* with 1 endpoint capability; delegation target is process [1-9][0-9]*"
 )
 
 # sys_log output is compiled out of release kernels (ADR-0007), so the

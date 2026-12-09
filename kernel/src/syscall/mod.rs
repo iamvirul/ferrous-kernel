@@ -14,6 +14,8 @@
 //!   scheduler, nothing else can run.
 
 pub mod cap;
+mod cap_smoke;
+pub use cap_smoke::smoke_test as cap_smoke_test;
 pub mod user_memory;
 
 use ferrous_syscall::{
