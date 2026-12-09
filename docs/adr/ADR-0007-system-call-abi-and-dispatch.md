@@ -56,7 +56,7 @@ every user-memory access goes through `UserPtr<T>` plus a page-table walk that r
 | 1 | `sys_exit` | `code: i32` | does not return |
 | 2 | `sys_yield` | — | `0` |
 | 3 | `sys_log` | `ptr: *const u8, len: u64` | `0` |
-| 4–8 | `sys_cap_*` | see [ADR-0011](ADR-0011-capability-syscalls-and-process-registry.md) | — |
+| 4–8 | `sys_cap_*` | *proposed in [ADR-0011](ADR-0011-capability-syscalls-and-process-registry.md); not implemented, so they return ENOSYS today* | — |
 
 Number 0 is deliberately unassigned, so a zeroed RAX can never trigger a real syscall.
 

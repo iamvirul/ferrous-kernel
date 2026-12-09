@@ -139,19 +139,56 @@ spread is checked (the caller must hold `GRANT`), but the right to *reach* the t
 not.
 
 The consequence is that a process holding `GRANT` can push capabilities into another
-process's table, up to `EMFILE`. That is a nuisance, not an escalation: the receiver gains
-authority, never loses any. It is nonetheless ambient reachability.
+process's table. That is not an escalation: the receiver gains authority, never loses any.
+It would, however, be an **availability attack**:
+- once the victim's 255 usable slots are full, the victim's own `derive` fails with
+  `EMFILE`;
+- the victim could not recover, because only the delegator learns the new handles and no
+  syscall lists a table.
 
-The fix comes once processes are capability-addressable objects: delegation will require a
-`Process` capability for the target, with `WRITE` meaning "may receive capabilities". This
-is recorded as a risk.
+Phase 2 therefore **bounds unsolicited delegation** instead of trusting it:
 
-### 5. Idempotency (#79)
+- **Received quota.** Each table counts the entries it *received* from another process
+  through `delegate`. That count can never exceed `RECEIVED_LIMIT = 128` slots. A
+  delegation that would go past it fails for the **delegator** with `EMFILE` and leaves the
+  target unchanged.
+- **The target always keeps 127 slots** that no other process can fill. Flooding cannot
+  make the target's own `mint`/`derive` fail; only the target's own capabilities can fill
+  those slots.
+- **What counts as received.** Delegating to your own process (`src == dst`) counts as
+  your own entry, not a received one. A received entry stops counting when it is removed,
+  revoked, or reclaimed by lazy clearing.
+- **Mechanism.** Each slot records whether it was received (a flag stored in the slot,
+  set only by cross-process `delegate`), and the table keeps the count. The quota is
+  checked and updated under the target's table lock.
+- **Discovery is deferred to IPC (2.4.4).** Received capabilities reach the target through
+  a channel it chose to read: IPC transfer reports the new handles in the received message.
+  Until then, the only cross-process delegation is the boot self-test, which passes handles
+  out of band. A received capability the target never learns of costs at most quota space,
+  and the delegator can revoke it.
 
-- **`cap_info`** has no side effects.
+The full fix comes once processes are capability-addressable objects: delegation will
+require a `Process` capability for the target, with `WRITE` meaning "may receive
+capabilities". This is recorded as a risk.
+
+### 5. Revoked handles, side effects and idempotency (#79)
+
+**One rule for revoked handles.** Every capability syscall, **including `sys_cap_remove`**,
+first looks its handle up with a liveness check (ADR-0010 §4).
+- A revoked handle gives `EBADF`, and its slot is reclaimed (cleared and its generation
+  bumped) as part of the same call.
+- The result for a revoked handle therefore does not depend on call order: any first touch
+  gives `EBADF` and frees the slot, and every later touch gives `EBADF` too.
+- At the syscall layer, `remove` no longer differs from the others. The kernel-internal
+  `CapabilitySpace::remove` may still accept dead entries for teardown and cleanup.
+
+**Side effects:**
+- **`cap_info`** changes nothing a caller can observe beyond reclaiming a revoked slot. That
+  slot was already unusable; the only visible change is table space returning.
 - **`derive` and `delegate`** create a new capability on every success, so they are not
-  idempotent. A *failed* call leaves no state, because the node is rolled back
-  (ADR-0010). Retrying after any error is therefore safe.
+  idempotent. A *failed* call creates nothing: the node is rolled back (ADR-0010) and the
+  received quota is untouched. Its only possible side effect is the same reclamation of a
+  revoked source slot. Retrying after any error is therefore safe.
 - **`revoke` and `remove`** succeed once. A retry gets `EBADF`, and the state is the same
   either way.
 
@@ -172,6 +209,7 @@ The test program checks, in order:
 4. `revoke` (count), plus the derived handle → `EBADF`
 5. `remove`
 6. bad handles and rights → `EBADF` / `EINVAL`
+7. `remove` on a revoked handle → `EBADF`
 
 As before, the exit code names the first failed check. Until #78 the test capability is
 minted by the harness explicitly. This is the same audited `mint_into`, not a hidden
@@ -279,14 +317,16 @@ denial counters.
 ### Negative
 
 - The registry is a second global table, with an O(64) linear lookup.
-- Any registered process is a delegation target (§4).
+- Any registered process is a delegation target (§4), bounded by the received quota.
+- Each slot gets a received flag, plus a count per table.
 - `ESRCH` for an unknown pid reveals whether a pid exists. Pids are not secret in Phase 2,
   and capability-addressed targets will remove this.
 
 ### Risks
 
-- **Table flooding through delegation (§4).** *Mitigation:* it requires `GRANT`, and it
-  is fixed once targets need a `Process` capability.
+- **Table flooding through delegation (§4).** *Mitigation:* it requires `GRANT`, and the
+  `RECEIVED_LIMIT` quota keeps 127 slots of every table for the target's own
+  capabilities. It is fully fixed once targets need a `Process` capability.
 - **`set_owner` misuse.** *Mitigation:* the function is kernel-internal and audited, it
   rejects unknown tasks, and the boot harness is the only caller in Phase 2.
 
@@ -343,7 +383,10 @@ denial counters.
 - [ ] `ferrous-syscall`: numbers, errnos, rights decoding and info packing, with host
   tests.
 - [ ] Process registry, `set_owner` and `current()`, with a boot self-test.
-- [ ] Capability syscall handlers and the errno mapping.
+- [ ] Capability syscall handlers and the errno mapping, with the uniform revoked-handle
+  rule (§5).
+- [ ] Received-entry flag and `RECEIVED_LIMIT` quota on cross-process `delegate` (§4),
+  host-tested, with a boot check that a flooded target can still derive.
 - [ ] Ring-3 test program: the derive → delegate → revoke round trip, and the error cases.
 - [ ] Docs: mark this ADR Accepted; add the numbers to ADR-0007's table; update the
   ROADMAP and the CHANGELOG.
