@@ -10,6 +10,10 @@ const NIL: u16 = u16::MAX;
 ///
 /// The tree bumps a node's generation when it frees the node, so a stale
 /// `NodeId` is never live again, even after its index is reused.
+///
+/// An id is meaningful only to the [`DerivationTree`] that issued it. Ids
+/// carry no tree identity, so passing one to another tree can name an
+/// unrelated node there. The kernel has exactly one tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct NodeId {
     index: u16,
@@ -76,8 +80,8 @@ impl Node {
 /// - Children of a node form a doubly linked sibling list (O(1) unlink).
 /// - Free nodes form a singly linked free list (O(1) allocation). A node
 ///   whose generation would wrap is retired: left off the free list.
-/// - No operation recurses or allocates; [`revoke`](Self::revoke) is
-///   O(subtree size).
+/// - No operation recurses or allocates. [`revoke`](Self::revoke) is
+///   O(subtree size + reclaimed ancestors).
 #[derive(Debug)]
 pub struct DerivationTree<const N: usize> {
     nodes: [Node; N],
@@ -91,7 +95,7 @@ impl<const N: usize> DerivationTree<N> {
     /// # Panics
     ///
     /// At compile time (in const contexts) if `N` is 0 or does not fit the
-    /// 16-bit index with [`NIL`] reserved.
+    /// 16-bit index with `u16::MAX` reserved as "no node".
     pub const fn new() -> Self {
         assert!(N > 0 && N < NIL as usize, "tree size must be 1..65535");
         let mut nodes = [Node::free(NIL); N];
@@ -159,8 +163,10 @@ impl<const N: usize> DerivationTree<N> {
     /// Free `node` and its entire subtree, then free ancestors left unheld
     /// and childless. Returns the number of nodes in the revoked subtree.
     ///
-    /// Iterative: each edge is walked down once and up once, so the cost is
-    /// O(subtree size) with no recursion.
+    /// Iterative: each subtree edge is walked down once and up once, then
+    /// each reclaimed ancestor is freed once. The cost is O(subtree size +
+    /// reclaimed ancestors), at most `N` steps, with no recursion. The
+    /// returned count covers the subtree only.
     ///
     /// # Errors
     ///

@@ -357,8 +357,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   nodes, with no recursion and no allocation. Every capability instance has
   a node: minted capabilities are roots, and derived or delegated ones are
   children.
-  - `revoke` frees a node's whole subtree in one iterative pass,
-    O(subtree).
+  - `revoke` frees a node's whole subtree, then any ancestors left unheld
+    and childless, in one iterative pass: O(subtree + reclaimed ancestors),
+    bounded by the pool.
   - `release`, a plain delete, keeps a node with children as an unheld
     interior node, so delegated copies survive and stay revocable.
   - Unheld, childless ancestors are freed by an upward cascade.
@@ -398,9 +399,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   caught: no descent, no generation bump, freeing with children, no
   cascade, no revoke cascade, a broken sibling unlink, a child of a dead
   node, no retirement, liveness ignoring the generation, and two sweep
-  mutants. Six kernel mutants were all caught by the QEMU boot: no release
+  mutants. Seven kernel mutants were all caught by the QEMU boot: no release
   on `Drop`, no liveness check, no `GRANT` check, no rollback, no subset
-  check, and no release on `remove`.
+  check, no release on `remove`, and `derive` wrongly requiring `GRANT`.
 
 #### Documentation and Tooling
 - README badges: CI, Release, CodeQL, latest release version, license,

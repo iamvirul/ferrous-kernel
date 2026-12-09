@@ -180,8 +180,10 @@ fn new_table() -> Result<Box<CapabilityTable>, OutOfMemory> {
 /// A process's capabilities: its table behind the per-process lock
 /// ("the owning process locked", #76), plus denial counters.
 ///
-/// Dropping a space releases every derivation node it holds, so a dead
-/// process never pins tree nodes; capabilities it delegated survive.
+/// Dropping a space releases every derivation node it *holds*.
+/// Capabilities it delegated survive. A released node with live descendants
+/// stays allocated as an unheld interior node, using pool capacity, until
+/// those descendants are removed or revoked (ADR-0010 §4).
 pub struct CapabilitySpace {
     owner: ProcessId,
     table: IrqSpinLock<Box<CapabilityTable>>,

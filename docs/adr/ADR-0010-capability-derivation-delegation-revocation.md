@@ -126,8 +126,11 @@ loop:
 cascade-free r's former parent chain while unheld and childless
 ```
 
-Each edge is walked down once and up once, so the cost is **O(subtree size) ≤ 4096
-steps**. There is no recursion and no allocation, and it never touches a capability table.
+Each edge is walked down once and up once, and the cascade then frees at most one
+ancestor per level. The cost is therefore **O(subtree size + reclaimed ancestors) ≤ 4096
+steps**, because the two sets are disjoint nodes of one pool. There is no recursion and
+no allocation, and it never touches a capability table. The returned count covers the
+subtree only.
 
 ### 2. Slots carry their node
 
@@ -182,8 +185,11 @@ A capability check becomes:
   table lock is taken, and no operation holds two table locks. This **replaces**
   ADR-0005 §7's rule of locking two tables in ascending `ProcessId` order for delegation.
   Delegation now locks src, then the tree, then dst, one at a time.
-- **Process teardown.** Dropping a `CapabilitySpace` releases every node it holds, so a
-  dead process never pins tree nodes.
+- **Process teardown.** Dropping a `CapabilitySpace` releases every node it *holds*.
+  A node whose capability was delegated onward stays allocated as an unheld interior
+  node while a surviving descendant needs it. That uses pool capacity until the
+  descendants are removed or revoked, when the cascade frees it. A dead process
+  therefore leaks nothing, but its former nodes can outlive it.
 
 ### 5. Errors
 
@@ -376,7 +382,7 @@ only affect the caller's own slot.
 
 - Check path: one extra lock plus an O(1) generation compare.
 - `derive`/`delegate`: O(1) node allocation plus the O(256) slot scan from ADR-0005.
-- `revoke`: O(subtree), at most 4096 steps.
+- `revoke`: O(subtree + reclaimed ancestors), at most 4096 steps in total.
 - `remove`: O(1) plus a cascade bounded by tree depth.
 - Sweeping when a table is full: O(256) tree checks.
 
@@ -407,7 +413,9 @@ only affect the caller's own slot.
 - [x] `kernel/src/cap/`:
   - the global tree;
   - `mint_into`, `derive`, `delegate`, `revoke`, and a liveness-checked
-    `lookup`/`check`/`remove`;
+    `lookup`/`check`;
+  - `remove` as cleanup: it clears the slot and returns the capability even if
+    the entry was already revoked, ignoring the dead node's release error;
   - `Drop`;
   - trace events.
 - [x] Boot self-test step 25, wired into `scripts/verify-boot.sh`.
@@ -449,12 +457,14 @@ only affect the caller's own slot.
 ## Status History
 
 - 2026-12-09: Created (Status: Proposed)
-- 2026-12-09: Accepted (PR #178). Implemented in:
+- 2026-12-09: Accepted (PR #178). Implemented in PR #179:
   - `ferrous-cap`: `DerivationTree<N>` and `NodeId`; table slots carry a `CapEntry`
     (capability plus node); a `retain` sweep; `CapError::{Revoked, TreeFull}`. 58 host
     tests.
   - `kernel/src/cap/`: a global 4096-node tree; `mint_into`, `derive`, `delegate`,
-    `revoke`; liveness-checked `lookup`/`check`/`remove` with lazy clearing;
+    `revoke`; liveness-checked `lookup`/`check` with lazy clearing; `remove`
+    clears the slot even if the entry was revoked (a dead node needs no
+    release);
     sweep-on-full; node rollback on failure; `Drop` for `CapabilitySpace`.
 
   Validated in QEMU in debug and release builds:
@@ -462,7 +472,7 @@ only affect the caller's own slot.
     returning to baseline;
   - 24.5 now checks one node per capability.
 
-  Mutation tests caught every mutant tried: 12 in the tree and table, 6 in the kernel
+  Mutation tests caught every mutant tried: 12 in the tree and table, 7 in the kernel
   layer.
 
 ---

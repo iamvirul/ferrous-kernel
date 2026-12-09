@@ -6,8 +6,9 @@
 //! global tree connects their tables.
 //!
 //! Checks:
-//! - 25.1 derive: a same-table child with fewer rights works; asking for a
-//!   right the parent lacks is denied.
+//! - 25.1 derive: a same-table child with fewer rights works, including
+//!   from a parent without `GRANT`; asking for a right the parent lacks is
+//!   denied.
 //! - 25.2 delegate: without `GRANT` it is denied; with it, A → B → C builds
 //!   a three-process chain.
 //! - 25.3 revoke from the middle: B's revoke kills B's and C's copies,
@@ -65,6 +66,11 @@ fn run_checks() {
         a.check(a_read, ObjectType::Endpoint, Rights::READ),
         Ok(ENDPOINT)
     );
+    // Same-table derivation needs no GRANT: a_read has none.
+    let a_read_copy = a
+        .derive(a_read, Rights::READ)
+        .expect("derive without GRANT");
+    a.remove(a_read_copy).expect("drop the extra child");
     assert_eq!(
         a.derive(a_read, Rights::WRITE),
         Err(CapError::InsufficientRights),
