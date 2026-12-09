@@ -26,12 +26,14 @@
 //! reverse, and no operation holds two table locks. Interrupt handlers never
 //! touch either.
 
+mod derivation_smoke;
 mod smoke;
 
 use alloc::alloc::{alloc, Layout};
 use alloc::boxed::Box;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+pub use derivation_smoke::smoke_test as derivation_smoke_test;
 pub use ferrous_cap::{
     CapEntry, CapError, CapHandle, Capability, CapabilityTable, DerivationTree, NodeId, ObjectId,
     ObjectRef, ObjectType, Rights, Slot, CAP_TABLE_SLOTS,
