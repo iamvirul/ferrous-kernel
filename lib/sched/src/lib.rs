@@ -10,6 +10,7 @@
 //! |------|---------|
 //! | [`RunQueue`] | FIFO of runnable task handles, fixed capacity, no heap |
 //! | [`RoundRobin`] | Round-robin scheduling policy over a `RunQueue` (ADR-0004) |
+//! | [`SleepQueue`] | Timed-sleep deadlines, woken by the timer tick (ADR-0004 §5) |
 
 #![no_std]
 #![warn(missing_docs)]
@@ -19,8 +20,10 @@
 extern crate std;
 
 mod round_robin;
+mod sleep;
 
 pub use round_robin::{RoundRobin, Switch, SwitchReason};
+pub use sleep::SleepQueue;
 
 /// Errors returned by [`RunQueue::enqueue`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

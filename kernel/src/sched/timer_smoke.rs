@@ -8,16 +8,19 @@
 //! - 22.3 once ticks are flowing, `hlt` is woken by the timer.
 //! - 22.4 real preemption: two tasks that never yield and never call the
 //!   tick hook are both preempted by the timer, and run with IF = 1.
-//! - 22.5 interrupt intent survives boot: the idle task, last switched out
-//!   before interrupts were live, now runs with them enabled.
+//! - 22.5 interrupt intent survives boot: a task parked (blocked) before
+//!   interrupts were live comes back with them enabled when woken.
 
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use super::scheduler::{block_current, exit_current, spawn, KernelStack};
-use super::scheduler_smoke::idle_saw_interrupts_enabled;
+use super::scheduler::{
+    exit_current, preemption_count, spawn, task_state, wake, yield_now, KernelStack,
+};
+use super::scheduler_smoke::{parked_task, parked_task_resumed_with_interrupts};
 use crate::arch::x86_64::cpu::{interrupts_enabled, interrupts_live};
-use crate::arch::x86_64::interrupts::{spurious_irqs, ticks, timer_preemptions, unexpected_irqs};
+use crate::arch::x86_64::interrupts::{spurious_irqs, ticks, unexpected_irqs};
 use crate::arch::x86_64::{pic, pit};
+use crate::task::TaskState;
 
 /// TSC cycles to wait for timer progress before declaring it dead.
 /// Generous on purpose: QEMU TCG time is slow and uneven, and this only
@@ -168,11 +171,15 @@ pub unsafe fn smoke_test() {
     log::info!("[OK] 22.3) hlt woken by the timer: 10 ticks elapsed while halted");
 
     // 22.4: real, involuntary preemption.
-    let preempt_before = timer_preemptions();
-    spawn(spinner_a, SPINNER_STACKS[0].take()).expect("spawn spinner A");
-    spawn(spinner_b, SPINNER_STACKS[1].take()).expect("spawn spinner B");
-    block_current(); // idle wakes us once both spinners have exited
-    let preemptions = timer_preemptions() - preempt_before;
+    let preempt_before = preemption_count();
+    let a = spawn(spinner_a, SPINNER_STACKS[0].take()).expect("spawn spinner A");
+    let b = spawn(spinner_b, SPINNER_STACKS[1].take()).expect("spawn spinner B");
+    // Boot waits by yielding; the spinners never yield, so only the timer
+    // can take the CPU away from them.
+    while task_state(a) != Some(TaskState::Exiting) || task_state(b) != Some(TaskState::Exiting) {
+        yield_now();
+    }
+    let preemptions = preemption_count() - preempt_before;
     assert!(A_DONE.load(Ordering::Acquire), "spinner A did not finish");
     assert!(
         preemptions >= 2,
@@ -182,12 +189,19 @@ pub unsafe fn smoke_test() {
         "[OK] 22.4) real preemption: 2 non-yielding tasks preempted by the timer ({preemptions} timer preemptions), IF=1 in both"
     );
 
-    // 22.5
-    assert!(
-        idle_saw_interrupts_enabled(),
-        "idle task (switched out before interrupts were live) ran with IF = 0"
+    // 22.5: the task parked before interrupts were live must come back with
+    // them enabled (its saved intent, not the boot-time IF = 0).
+    let parked = parked_task();
+    wake(parked).expect("parked task is blocked");
+    while task_state(parked) != Some(TaskState::Exiting) {
+        yield_now();
+    }
+    assert_eq!(
+        parked_task_resumed_with_interrupts(),
+        Some(true),
+        "task parked before interrupts were live resumed with IF = 0"
     );
-    log::info!("[OK] 22.5) per-task interrupt intent: idle, last switched out pre-enable, now runs with IF=1");
+    log::info!("[OK] 22.5) per-task interrupt intent: a task parked pre-enable resumes with IF=1");
 
     assert_eq!(unexpected_irqs(), 0, "a masked IRQ line fired");
     log::info!(
