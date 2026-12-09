@@ -1856,6 +1856,11 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
             }
             serial_write_str("[OK] Timer interrupt smoke test complete\r\n");
 
+            // Phase 2.2.5 — the idle task and timed sleep (interrupts live).
+            serial_write_str("\r\n[...] Idle task smoke test (Phase 2.2.5)\r\n");
+            ferrous_kernel::sched::idle_smoke_test();
+            serial_write_str("[OK] Idle task smoke test complete\r\n");
+
             // ---------------------------------------------------------------
             // Step 17: Kernel / User Mode Transition smoke test (Phase 2.1.4)
             //

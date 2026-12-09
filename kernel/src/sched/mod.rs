@@ -20,12 +20,14 @@
 //!   has stopped running may be requeued as usual.
 
 pub mod idle;
+mod idle_smoke;
 pub mod scheduler;
 mod scheduler_smoke;
 pub mod switch;
 mod switch_smoke;
 mod timer_smoke;
 
+pub use idle_smoke::smoke_test as idle_smoke_test;
 pub use scheduler_smoke::smoke_test as scheduler_smoke_test;
 pub use switch_smoke::smoke_test as switch_smoke_test;
 pub use timer_smoke::smoke_test as timer_smoke_test;

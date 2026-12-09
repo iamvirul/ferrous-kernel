@@ -270,6 +270,11 @@ EXPECTED_STRINGS=(
     "[OK] 22.5) per-task interrupt intent: a task parked pre-enable resumes with IF=1"
     "[OK] Timer interrupt smoke test complete"
 
+    # Phase 2.2.5 — idle task and timed sleep (interrupts live)
+    "Idle task smoke test (Phase 2.2.5)"
+    "[OK] 23.4) idle task never queued"
+    "[OK] Idle task smoke test complete"
+
     # Phase 2.1.4 — Kernel / User Mode Transition
     "Kernel/user mode transition smoke test (Phase 2.1.4)"
     "[OK] 17.1) GDT + TSS loaded (DPL=3 segments active)"
@@ -291,6 +296,11 @@ EXPECTED_PATTERNS=(
     # timer (a non-zero count), so the IRQ swapgs path is exercised before
     # its final syscalls (ADR-0009 §3a).
     "sys_exit: process exited with code 0 \\([1-9][0-9]* timer IRQs taken from ring 3\\)"
+    # Phase 2.2.5: counts vary run to run; the self-test asserts the bounds.
+    "\\[OK\\] 23\\.1\\) sleep: boot slept [0-9]+ ticks; the idle task ran [0-9]+ of them"
+    "\\[OK\\] 23\\.2\\) timer interrupt woke boot and preempted idle"
+    "\\[OK\\] 23\\.3\\) hlt: idle halted the CPU [0-9]+ times over [0-9]+ ticks \\(not spinning\\)"
+    "\\[OK\\] 23\\.5\\) idle time: [1-9][0-9]*% of [0-9]+ scheduler ticks"
 )
 
 # sys_log output is compiled out of release kernels (ADR-0007), so the
