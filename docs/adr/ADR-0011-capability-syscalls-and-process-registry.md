@@ -434,15 +434,23 @@ denial counters.
   - `kernel/src/syscall/cap.rs`.
 
   Validated in QEMU in debug and release builds:
-  - boot checks 26.1–26.6 cover the registry, the caller taken from the scheduler, the
-    quota and its recovery, the errno table, the handlers, and the absence of any
-    ambient fallback;
-  - the ring-3 program, running as a registered process, passes checks 15–31: the
-    derive → delegate → revoke round trip and every error case.
+  - boot checks 26.1–26.7 cover the registry, the caller taken from the scheduler, the
+    quota and its recovery, the errno table, the handlers, the node pool, and the
+    absence of any ambient fallback;
+  - the ring-3 program, running as a registered process, passes checks 15–37: the
+    derive → delegate → revoke round trip, with a derived child delegated and revoked,
+    and every error case.
 
   Mutation tests caught every mutant tried: 6 in the pure crates, and 8 in the kernel,
   each run through a full QEMU boot. One kernel mutant, an ambient fallback to
-  process 1, initially survived; check 26.6 was added to catch it.
+  process 1, initially survived; check 26.7 (then 26.6) was added to catch it.
+
+  Review fixes in the same PR:
+  - `sys_cap_delegate` looks its source up before it resolves the target pid, so a
+    revoked source is `EBADF` (and reclaimed) even for an unknown pid (§5).
+  - ADR-0010 is amended so that `release` splices out a node with children: derive and
+    self-delegation could otherwise fill the shared pool through a chain of released
+    nodes.
 
 ---
 

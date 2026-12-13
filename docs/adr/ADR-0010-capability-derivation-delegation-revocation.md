@@ -97,21 +97,27 @@ pub struct DerivationTree<const N: usize> { nodes: [Node; N], free_head: u16, li
 
 A live node is *held* while a table slot contains it. Two operations end that.
 
-**`release(node)`** is the plain delete (`remove`) of one capability:
-- The node becomes unheld.
-- If the node has no children, it is freed. Freeing cascades upward: each ancestor that
-  is now unheld and childless is freed too.
-- If the node still has children, it stays as an **unheld interior node**. Its
-  descendants stay valid, and revoking any ancestor still reaches them.
+**`release(node)`** is the plain delete (`remove`) of one capability. The node is freed.
+- If the node has no children, that is all.
+- If the node still has children, it is **spliced out**: its children take its place in
+  its parent's child list, or become roots if it was a root. Its descendants stay valid,
+  and revoking any of its ancestors still reaches them. The cost is O(its children).
 - This is the "hand off and forget" case: init delegates a capability to a service and
-  then deletes its own copy, and the service keeps working. It also satisfies #77's
-  requirement that a parent stay valid, as a *tree node*, for as long as derived
-  capabilities exist.
+  then deletes its own copy, and the service keeps working.
 
 **`revoke(node)`** frees the node and its entire subtree.
 
-The invariant is that **every live node is held, has children, or both.** Unheld interior
-nodes therefore never leak.
+The invariant is that **every live node is held.** The pool therefore never holds more
+nodes than the tables hold capabilities, and a table's 255 slots bound what one process
+can take from it.
+
+*Amended in Phase 2.3.3 (PR #181).* `release` first kept a node with children as an
+**unheld interior node**. Nothing could name such a node: only its holder could revoke it,
+and the holder had let go. It only used pool capacity. A process could derive from its
+newest capability, remove the previous one, and repeat, building an unbounded chain of
+interior nodes while holding three slots, until the shared pool was full and every
+process got `TreeFull`. Splicing keeps every observable behaviour except that count. The
+revoke count now covers held nodes only.
 
 #### Revocation traversal (bounded, iterative)
 
@@ -186,10 +192,9 @@ A capability check becomes:
   ADR-0005 §7's rule of locking two tables in ascending `ProcessId` order for delegation.
   Delegation now locks src, then the tree, then dst, one at a time.
 - **Process teardown.** Dropping a `CapabilitySpace` releases every node it *holds*.
-  A node whose capability was delegated onward stays allocated as an unheld interior
-  node while a surviving descendant needs it. That uses pool capacity until the
-  descendants are removed or revoked, when the cascade frees it. A dead process
-  therefore leaks nothing, but its former nodes can outlive it.
+  A node whose capability was delegated onward is spliced out, so the surviving
+  descendants stay revocable from its ancestors. A dead process leaks nothing, and none
+  of its nodes outlive it.
 
 ### 5. Errors
 
@@ -335,12 +340,10 @@ only affect the caller's own slot.
 ### Risks
 
 - **Tree exhaustion is shared between processes.** One process deriving 4000 capabilities
-  could starve the others. *Mitigation:* each table already caps a process at 255. A
-  per-process node quota or a larger tree can follow when there are untrusted workloads
-  (Phase 4 resource groups).
-- **Unheld interior nodes accumulate** if their descendants live long. *Mitigation:* they
-  are bounded by the descendants keeping them alive and are freed by the cascade, and
-  `live_nodes()` exposes the count.
+  could starve the others. *Mitigation:* each table already caps a process at 255, and
+  since every live node is held (the 2.3.3 amendment), that cap bounds its share of the
+  pool. A per-process node quota or a larger tree can follow when there are untrusted
+  workloads (Phase 4 resource groups).
 
 ### Implementation Notes
 
@@ -474,6 +477,10 @@ only affect the caller's own slot.
 
   Mutation tests caught every mutant tried: 12 in the tree and table, 7 in the kernel
   layer.
+- 2026-12-13: Amended in PR #181 (Phase 2.3.3): `release` splices a node with children
+  out of the tree instead of keeping an unheld interior node, so one process cannot fill
+  the shared pool with a chain of released nodes. Boot check 25.4 now revokes 3 nodes,
+  and boot check 26.6 runs 4096 derive-and-remove rounds with the pool unchanged.
 
 ---
 
