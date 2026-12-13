@@ -76,9 +76,13 @@ pub fn sys_cap_derive(handle: u64, rights: u64) -> SyscallResult {
 
 /// `sys_cap_delegate(handle, target_pid, rights) -> handle in the target's
 /// table`. Needs `GRANT` on `handle`. An unknown pid is `ESRCH`.
+///
+/// The source handle is checked before the target is resolved, so a revoked
+/// source is `EBADF` (and reclaimed) whatever the pid (ADR-0011 §5).
 pub fn sys_cap_delegate(handle: u64, target_pid: u64, rights: u64) -> SyscallResult {
     let (handle, rights) = (handle_arg(handle)?, rights_arg(rights)?);
     let process = caller()?;
+    process.capabilities().lookup(handle).map_err(errno)?;
     let target = registry::lookup(ProcessId::new(target_pid)).ok_or(SyscallError::NoProcess)?;
     let copy = cap::delegate(
         process.capabilities(),
