@@ -51,8 +51,8 @@ pub const DERIVATION_NODES: usize = 4096;
 static DERIVATION_TREE: IrqSpinLock<DerivationTree<DERIVATION_NODES>> =
     IrqSpinLock::new(DerivationTree::new());
 
-/// Number of live derivation nodes (held and interior), for saturation
-/// monitoring.
+/// Number of live derivation nodes, for saturation monitoring. Every live
+/// node is held by a table slot (ADR-0010 §1).
 pub fn live_nodes() -> usize {
     DERIVATION_TREE.lock().live_nodes()
 }
@@ -197,9 +197,9 @@ fn new_table() -> Result<Box<CapabilityTable>, OutOfMemory> {
 /// ("the owning process locked", #76), plus denial counters.
 ///
 /// Dropping a space releases every derivation node it *holds*.
-/// Capabilities it delegated survive. A released node with live descendants
-/// stays allocated as an unheld interior node, using pool capacity, until
-/// those descendants are removed or revoked (ADR-0010 §4).
+/// Capabilities it delegated survive: a released node with live descendants
+/// is spliced out of the tree, so they stay valid and revocable from its
+/// ancestors without the dead process using pool capacity (ADR-0010 §4).
 pub struct CapabilitySpace {
     owner: ProcessId,
     table: IrqSpinLock<Box<CapabilityTable>>,
@@ -304,7 +304,7 @@ impl CapabilitySpace {
 
     /// Revoke the capability `handle` names and every capability derived
     /// from it, in any process, then clear this slot. Returns the number of
-    /// capability instances revoked (including unheld interior nodes).
+    /// capability instances revoked (the subtree's held nodes).
     ///
     /// Holders elsewhere lose access immediately: their next use fails with
     /// [`CapError::Revoked`] and clears their slot.

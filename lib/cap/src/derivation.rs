@@ -41,8 +41,8 @@ impl NodeId {
 enum NodeState {
     /// On the free list, or retired after its generation wrapped.
     Free,
-    /// A capability instance. `held` while a table slot contains it; an
-    /// unheld live node is an interior node kept for its descendants.
+    /// A capability instance, `held` while a table slot contains it. A
+    /// live node is unheld only inside [`DerivationTree::release`].
     Live { held: bool },
 }
 
@@ -75,13 +75,16 @@ impl Node {
 ///
 /// # Invariants
 ///
-/// - Every live node is held by a table slot, has children, or both, so
-///   unheld interior nodes never leak.
+/// - Every live node is held by a table slot. Releasing a node with
+///   children splices it out of the tree instead of keeping it as an unheld
+///   interior node, so the pool never holds more nodes than the tables hold
+///   capabilities.
 /// - Children of a node form a doubly linked sibling list (O(1) unlink).
 /// - Free nodes form a singly linked free list (O(1) allocation). A node
 ///   whose generation would wrap is retired: left off the free list.
 /// - No operation recurses or allocates. [`revoke`](Self::revoke) is
-///   O(subtree size + reclaimed ancestors).
+///   O(subtree size + reclaimed ancestors), and [`release`](Self::release)
+///   is O(children of the released node).
 #[derive(Debug)]
 pub struct DerivationTree<const N: usize> {
     nodes: [Node; N],
@@ -140,12 +143,17 @@ impl<const N: usize> DerivationTree<N> {
         })
     }
 
-    /// The holder dropped its capability (a plain delete). The node is
-    /// freed if it has no children, then every ancestor that is now unheld
-    /// and childless is freed too. A node with children stays as an unheld
-    /// interior node, so its descendants stay valid and revocable.
+    /// The holder dropped its capability (a plain delete), so the node is
+    /// freed.
     ///
-    /// Idempotent for an already-unheld live node.
+    /// A node with children is spliced out: its children take its place in
+    /// its parent's child list (or become roots if it was a root). Its
+    /// descendants stay valid, and revoking any of its ancestors still
+    /// reaches them. No unheld interior node is kept, because nothing could
+    /// name one: only its holder could revoke it, and the holder just let
+    /// go. This keeps a process from filling the shared pool with a chain
+    /// of released nodes (derive a child, remove the parent, repeat) while
+    /// holding only a few table slots.
     ///
     /// # Errors
     ///
@@ -156,7 +164,11 @@ impl<const N: usize> DerivationTree<N> {
         }
         let index = node.index;
         self.node_mut(index).state = NodeState::Live { held: false };
-        self.free_if_unused(index);
+        if self.node(index).first_child == NIL {
+            self.free_if_unused(index);
+        } else {
+            self.splice(index);
+        }
         Ok(())
     }
 
@@ -286,6 +298,51 @@ impl<const N: usize> DerivationTree<N> {
         self.live -= 1;
     }
 
+    /// Move the children of `index` into its place in its parent's child
+    /// list (or make them roots), then free it. O(number of children).
+    fn splice(&mut self, index: u16) {
+        let Node {
+            parent,
+            first_child,
+            next_sibling: next,
+            prev_sibling: prev,
+            ..
+        } = *self.node(index);
+        debug_assert_ne!(first_child, NIL, "splice needs children");
+        let mut last = NIL;
+        let mut child = first_child;
+        while child != NIL {
+            let following = self.node(child).next_sibling;
+            let node = self.node_mut(child);
+            node.parent = parent;
+            if parent == NIL {
+                // Roots are in no sibling list.
+                node.next_sibling = NIL;
+                node.prev_sibling = NIL;
+            }
+            last = child;
+            child = following;
+        }
+        if parent != NIL {
+            self.node_mut(first_child).prev_sibling = prev;
+            if prev != NIL {
+                self.node_mut(prev).next_sibling = first_child;
+            } else {
+                self.node_mut(parent).first_child = first_child;
+            }
+            self.node_mut(last).next_sibling = next;
+            if next != NIL {
+                self.node_mut(next).prev_sibling = last;
+            }
+        }
+        let node = self.node_mut(index);
+        node.parent = NIL;
+        node.first_child = NIL;
+        node.next_sibling = NIL;
+        node.prev_sibling = NIL;
+        self.free(index);
+    }
+
     /// Free `index` and then its ancestors while each is live, unheld and
     /// childless. Bounded by the tree depth.
     fn free_if_unused(&mut self, mut index: u16) {
@@ -326,7 +383,7 @@ mod tests {
                 NodeState::Free => continue,
                 NodeState::Live { held } => {
                     live += 1;
-                    assert!(held || n.first_child != NIL, "node {i} leaked");
+                    assert!(held, "node {i} is live but unheld");
                 }
             }
             if n.parent != NIL {
@@ -470,28 +527,75 @@ mod tests {
     }
 
     #[test]
-    fn release_with_children_keeps_an_interior_node() {
+    fn release_with_children_splices_the_node_out() {
         let mut t = Tree::new();
         let n = chain(&mut t, 3);
         t.release(n[1]).unwrap();
-        assert!(t.is_live(n[1]), "interior node kept for its child");
+        assert!(!t.is_live(n[1]), "no unheld interior node is kept");
         assert!(t.is_live(n[2]), "the delegate keeps its capability");
-        // Revoking the root still reaches the grandchild through it.
-        assert_eq!(t.revoke(n[0]), Ok(3));
+        assert_eq!(t.node(n[2].index()).parent, n[0].index());
+        assert_consistent(&t);
+        // Revoking the root still reaches the grandchild.
+        assert_eq!(t.revoke(n[0]), Ok(2));
         assert_eq!(t.live_nodes(), 0);
         assert_consistent(&t);
     }
 
     #[test]
-    fn release_cascades_through_unheld_ancestors() {
+    fn releasing_ancestors_keeps_only_the_held_leaf() {
         let mut t = Tree::new();
         let n = chain(&mut t, 4);
         t.release(n[0]).unwrap();
         t.release(n[1]).unwrap();
         t.release(n[2]).unwrap();
-        assert_eq!(t.live_nodes(), 4, "all kept alive by the held leaf");
+        assert_eq!(t.live_nodes(), 1, "only the held leaf uses the pool");
+        assert!(t.is_live(n[3]));
+        assert_consistent(&t);
         t.release(n[3]).unwrap();
-        assert_eq!(t.live_nodes(), 0, "the leaf frees the whole unheld chain");
+        assert_eq!(t.live_nodes(), 0);
+        assert_consistent(&t);
+    }
+
+    #[test]
+    fn a_released_chain_cannot_fill_the_pool() {
+        // Derive from the newest leaf, drop the previous one, repeat: the
+        // caller never holds more than two nodes, so the pool never fills.
+        let mut t = DerivationTree::<4>::new();
+        let root = t.create_root().unwrap();
+        let mut leaf = t.create_child(root).unwrap();
+        for _ in 0..1000 {
+            let next = t.create_child(leaf).unwrap();
+            t.release(leaf).unwrap();
+            leaf = next;
+            assert_eq!(t.live_nodes(), 2);
+        }
+        assert_consistent(&t);
+        assert_eq!(t.revoke(root), Ok(2), "the root still reaches the leaf");
+        assert_eq!(t.live_nodes(), 0);
+    }
+
+    #[test]
+    fn splicing_a_middle_sibling_keeps_both_lists_intact() {
+        let mut t = Tree::new();
+        let r = t.create_root().unwrap();
+        let a = t.create_child(r).unwrap();
+        let b = t.create_child(r).unwrap(); // middle of r's list
+        let c = t.create_child(r).unwrap();
+        let b1 = t.create_child(b).unwrap();
+        let b2 = t.create_child(b).unwrap();
+        let b11 = t.create_child(b1).unwrap();
+        t.release(b).unwrap();
+        assert!(!t.is_live(b));
+        for n in [b1, b2] {
+            assert_eq!(t.node(n.index()).parent, r.index());
+        }
+        assert_consistent(&t);
+        assert_eq!(t.revoke(b1), Ok(2), "b1 and b11");
+        assert!(!t.is_live(b11));
+        assert_consistent(&t);
+        assert_eq!(t.revoke(r), Ok(4), "r, a, b2 and c");
+        assert!([a, b2, c].iter().all(|n| !t.is_live(*n)));
+        assert_eq!(t.live_nodes(), 0);
         assert_consistent(&t);
     }
 
@@ -508,40 +612,44 @@ mod tests {
     }
 
     #[test]
-    fn cascade_stops_at_an_ancestor_with_other_children() {
+    fn releasing_a_root_with_children_makes_them_roots() {
         let mut t = Tree::new();
         let r = t.create_root().unwrap();
         let a = t.create_child(r).unwrap();
         let b = t.create_child(r).unwrap();
         t.release(r).unwrap();
-        t.release(a).unwrap();
-        assert!(t.is_live(r), "r still has child b");
-        t.release(b).unwrap();
         assert!(!t.is_live(r));
+        for n in [a, b] {
+            assert!(t.is_live(n));
+            assert_eq!(t.node(n.index()).parent, NIL);
+        }
+        assert_consistent(&t);
+        assert_eq!(t.revoke(a), Ok(1), "a no longer has a sibling to reach");
+        assert!(t.is_live(b));
+        t.release(b).unwrap();
         assert_eq!(t.live_nodes(), 0);
         assert_consistent(&t);
     }
 
     #[test]
-    fn revoke_cascades_into_an_unheld_parent() {
+    fn revoke_below_a_spliced_node_leaves_its_parent() {
         let mut t = Tree::new();
         let n = chain(&mut t, 3);
-        t.release(n[0]).unwrap(); // n[0] now an unheld interior node
-        assert_eq!(t.revoke(n[1]), Ok(2));
-        assert!(!t.is_live(n[0]), "n[0] became unheld and childless");
-        assert_eq!(t.live_nodes(), 0);
+        t.release(n[1]).unwrap();
+        assert_eq!(t.revoke(n[2]), Ok(1));
+        assert!(t.is_live(n[0]), "the held root is untouched");
+        assert_eq!(t.live_nodes(), 1);
         assert_consistent(&t);
     }
 
     #[test]
-    fn release_is_idempotent_and_dead_release_is_revoked() {
+    fn released_and_dead_nodes_cannot_be_released_again() {
         let mut t = Tree::new();
         let n = chain(&mut t, 2);
         t.release(n[0]).unwrap();
-        t.release(n[0]).unwrap();
-        assert!(t.is_live(n[0]));
-        t.revoke(n[1]).unwrap();
         assert_eq!(t.release(n[0]), Err(CapError::Revoked));
+        assert!(t.is_live(n[1]));
+        t.revoke(n[1]).unwrap();
         assert_eq!(t.release(n[1]), Err(CapError::Revoked));
     }
 

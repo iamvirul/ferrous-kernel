@@ -289,7 +289,7 @@ EXPECTED_STRINGS=(
     "[OK] 25.1) derive: same-table child with fewer rights; escalation denied"
     "[OK] 25.2) delegate: denied without GRANT; chain A -> B -> C built"
     "[OK] 25.3) revoke from the middle: B and C lose access, A keeps its capabilities"
-    "[OK] 25.4) remove keeps delegated children; revoking the root reaches them (4 revoked)"
+    "[OK] 25.4) remove keeps delegated children; revoking the root reaches them (3 revoked)"
     "[OK] Capability derivation smoke test complete"
 
     # Phase 2.3.3 — capability syscalls and the process registry (ADR-0011)
