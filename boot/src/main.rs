@@ -2099,7 +2099,8 @@ global_asm!(
     // Capability syscalls (ADR-0011). The harness gave this process one
     // root endpoint capability, {root} (slot 1, generation 1, READ | WRITE
     // | GRANT), and patched the delegation target's pid into
-    // `__user_smoke_target_pid`. R12 holds the read-only child.
+    // `__user_smoke_target_pid`. R12 holds the read-only child, and R13
+    // the delegable one from check 28.
     // 15. cap_info(root) → (Endpoint << 32) | READ | WRITE | GRANT
     "mov eax, {cap_info}",
     "mov rdi, {root}",
@@ -2206,33 +2207,86 @@ global_asm!(
     "cmp rax, {slot3_gen2}",
     "mov edi, 27",
     "jne 80f",
-    // 28. revoke(root) → 4: root, both children, and the target's copy
+    // 28. derive(root, READ | GRANT) → slot 4, generation 1. R13 holds
+    //     this delegable child.
+    "mov eax, {cap_derive}",
+    "mov rdi, {root}",
+    "mov esi, {read_grant}",
+    "syscall",
+    "cmp rax, {slot4_gen1}",
+    "mov edi, 28",
+    "jne 80f",
+    "mov r13, rax",
+    // 29. delegate(derived child, target, READ) → slot 2 of the target's
+    //     table (the derive → delegate → revoke round trip)
+    "mov eax, {cap_delegate}",
+    "mov rdi, r13",
+    "mov rsi, [rip + __user_smoke_target_pid]",
+    "mov edx, {read}",
+    "syscall",
+    "cmp rax, {target_slot2}",
+    "mov edi, 29",
+    "jne 80f",
+    // 30. revoke(derived child) → 2: the child and the target's copy
+    "mov eax, {cap_revoke}",
+    "mov rdi, r13",
+    "syscall",
+    "cmp rax, 2",
+    "mov edi, 30",
+    "jne 80f",
+    // 31. the revoked child is gone (revoke cleared its own slot)
+    "mov eax, {cap_info}",
+    "mov rdi, r13",
+    "syscall",
+    "cmp rax, {ebadf}",
+    "mov edi, 31",
+    "jne 80f",
+    // 32. its parent, the root, is untouched
+    "mov eax, {cap_info}",
+    "mov rdi, {root}",
+    "syscall",
+    "mov rdx, {root_info}",
+    "cmp rax, rdx",
+    "mov edi, 32",
+    "jne 80f",
+    // 33. revoke(root) → 4: root, both remaining children, and the
+    //     target's copy of the root
     "mov eax, {cap_revoke}",
     "mov rdi, {root}",
     "syscall",
     "cmp rax, 4",
-    "mov edi, 28",
+    "mov edi, 33",
     "jne 80f",
-    // 29. remove of a revoked, untouched handle → -EBADF (ADR-0011 §5)
+    // 34. remove of a revoked, untouched handle → -EBADF (ADR-0011 §5)
     "mov eax, {cap_remove}",
     "mov rdi, {slot3_gen2}",
     "syscall",
     "cmp rax, {ebadf}",
-    "mov edi, 29",
+    "mov edi, 34",
     "jne 80f",
-    // 30. the revoked child is gone too
+    // 35. delegate of a revoked, untouched handle to an unknown pid →
+    //     -EBADF, not -ESRCH: the source is checked first (ADR-0011 §5)
+    "mov eax, {cap_delegate}",
+    "mov rdi, r12",
+    "mov rsi, {unknown_pid}",
+    "mov edx, {read}",
+    "syscall",
+    "cmp rax, {ebadf}",
+    "mov edi, 35",
+    "jne 80f",
+    // 36. the revoked child is gone too
     "mov eax, {cap_info}",
     "mov rdi, r12",
     "syscall",
     "cmp rax, {ebadf}",
-    "mov edi, 30",
+    "mov edi, 36",
     "jne 80f",
-    // 31. and so is the root (revoke cleared its own slot)
+    // 37. and so is the root (revoke cleared its own slot)
     "mov eax, {cap_info}",
     "mov rdi, {root}",
     "syscall",
     "cmp rax, {ebadf}",
-    "mov edi, 31",
+    "mov edi, 37",
     "jne 80f",
     // All checks passed: log success and exit with code 0.
     "mov eax, {log}",
@@ -2282,6 +2336,8 @@ global_asm!(
     child = const cap_handle(2, 1),
     slot3_gen1 = const cap_handle(3, 1),
     slot3_gen2 = const cap_handle(3, 2),
+    slot4_gen1 = const cap_handle(4, 1),
+    target_slot2 = const cap_handle(2, 1),
     read = const 1u32,
     write = const 2u32,
     read_grant = const 0b1001u32,

@@ -15,8 +15,12 @@
 //!   once the flood is revoked (dead received entries are swept).
 //! - 26.4 every `CapError` maps to its ADR-0011 errno.
 //! - 26.5 the handlers validate arguments and apply the uniform
-//!   revoked-handle rule (`remove` of a revoked handle is `EBADF`).
-//! - 26.6 no ambient authority: back as the kernel, a live capability of a
+//!   revoked-handle rule (`remove` of a revoked handle is `EBADF`, and so is
+//!   `delegate` of one, even to an unknown pid, which reclaims its slot).
+//! - 26.6 node pool: deriving from the newest leaf and removing the previous
+//!   one, more times than the pool has nodes, leaves the live node count
+//!   unchanged.
+//! - 26.7 no ambient authority: back as the kernel, a live capability of a
 //!   registered process is `EBADF`.
 
 use ferrous_syscall::{unpack_cap_info, SyscallError};
@@ -25,7 +29,8 @@ use super::cap::{
     errno, sys_cap_delegate, sys_cap_derive, sys_cap_info, sys_cap_remove, sys_cap_revoke,
 };
 use crate::cap::{
-    delegate, mint_into, CapError, ObjectId, ObjectRef, ObjectType, Rights, RECEIVED_LIMIT,
+    delegate, live_nodes, mint_into, CapError, ObjectId, ObjectRef, ObjectType, Rights,
+    DERIVATION_NODES, RECEIVED_LIMIT,
 };
 use crate::sched::scheduler::{current_owner, set_owner, BOOT_TASK};
 use crate::task::{registry, ProcessId};
@@ -139,13 +144,49 @@ pub fn smoke_test() {
         Err(SyscallError::NoProcess)
     );
     let child = sys_cap_derive(root, Rights::READ.bits().into()).expect("derive");
-    assert!(sys_cap_revoke(root).is_ok_and(|n| n >= 2));
+    let other = sys_cap_derive(root, grant.bits().into()).expect("derive");
+    assert!(sys_cap_revoke(root).is_ok_and(|n| n >= 3));
     assert_eq!(
         sys_cap_remove(child),
         Err(SyscallError::BadHandle),
         "remove of a revoked handle is EBADF"
     );
-    log::info!("[OK] 26.5) handlers validate arguments; remove of a revoked handle is EBADF");
+    let occupied = a.capabilities().occupied();
+    assert_eq!(
+        sys_cap_delegate(other, UNKNOWN_PID, Rights::READ.bits().into()),
+        Err(SyscallError::BadHandle),
+        "a revoked source is EBADF before the target is resolved"
+    );
+    assert_eq!(
+        a.capabilities().occupied(),
+        occupied - 1,
+        "and its slot is reclaimed"
+    );
+    log::info!(
+        "[OK] 26.5) handlers validate arguments; a revoked handle is EBADF for remove and delegate"
+    );
+
+    // 26.6 (still as A). Before ADR-0010's release splice, each removed
+    // parent stayed as an unheld interior node, so this loop filled the
+    // shared pool (ENFILE) while A held only three slots.
+    let root = mint_into(a.capabilities(), ENDPOINT, grant).expect("mint into A");
+    let baseline = live_nodes();
+    let mut leaf = sys_cap_derive(root.raw(), Rights::READ.bits().into()).expect("derive");
+    for _ in 0..DERIVATION_NODES {
+        let next = sys_cap_derive(leaf, Rights::READ.bits().into()).expect("derive from leaf");
+        assert_eq!(sys_cap_remove(leaf), Ok(0));
+        leaf = next;
+    }
+    assert_eq!(live_nodes(), baseline + 1, "only the held leaf was added");
+    assert_eq!(
+        sys_cap_revoke(root.raw()),
+        Ok(2),
+        "the root still reaches it"
+    );
+    log::info!(
+        "[OK] 26.6) node pool: {} derive-and-remove rounds leave it unchanged",
+        DERIVATION_NODES
+    );
 
     // Back as the kernel, A's live capability must be out of reach: there
     // is no fallback to any registered process (no ambient authority).
@@ -156,7 +197,7 @@ pub fn smoke_test() {
         Err(SyscallError::BadHandle),
         "a kernel task must not act as any process"
     );
-    log::info!("[OK] 26.6) a kernel task cannot use a registered process's live capability");
+    log::info!("[OK] 26.7) a kernel task cannot use a registered process's live capability");
     registry::unregister(a.id);
     registry::unregister(b.id);
     log::info!("Capability syscall smoke test complete");

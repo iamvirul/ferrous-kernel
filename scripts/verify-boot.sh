@@ -298,8 +298,9 @@ EXPECTED_STRINGS=(
     "[OK] 26.2) caller from the scheduler: kernel task has no capabilities; set_owner works"
     "[OK] 26.3) received quota: delegation 129 refused (EMFILE); target still derives; revoking reopens it"
     "[OK] 26.4) all 13 capability errors map to their errnos"
-    "[OK] 26.5) handlers validate arguments; remove of a revoked handle is EBADF"
-    "[OK] 26.6) a kernel task cannot use a registered process's live capability"
+    "[OK] 26.5) handlers validate arguments; a revoked handle is EBADF for remove and delegate"
+    "[OK] 26.6) node pool: 4096 derive-and-remove rounds leave it unchanged"
+    "[OK] 26.7) a kernel task cannot use a registered process's live capability"
     "[OK] Capability syscall smoke test complete"
 
     # Phase 2.1.4 — Kernel / User Mode Transition
@@ -309,10 +310,10 @@ EXPECTED_STRINGS=(
     "[OK] 17.3) User code + stack pages mapped"
 
     # Phase 2.1.5 — System call interface. The ring-3 program checks every
-    # syscall result itself and exits with code 0 only if all 30 checks
+    # syscall result itself and exits with code 0 only if all 36 checks
     # passed (a non-zero code names the failing check), so this line proves
     # the dispatcher, the error encoding, repeated SYSCALL/SYSRET, and
-    # (checks 15-31, ADR-0011) the capability syscalls run as process N.
+    # (checks 15-37, ADR-0011) the capability syscalls run as process N.
     "System call interface smoke test (Phase 2.1.5)"
     "[OK] 18.1) Ring-3 syscall test program loaded"
     "sys_exit: process exited with code 0"
