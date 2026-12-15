@@ -42,7 +42,7 @@ pub use derivation::{DerivationTree, NodeId};
 pub use handle::CapHandle;
 pub use object::{ObjectId, ObjectRef, ObjectType};
 pub use rights::Rights;
-pub use table::{CapEntry, CapabilityTable, Slot, CAP_TABLE_SLOTS};
+pub use table::{CapEntry, CapabilityTable, Slot, CAP_TABLE_SLOTS, RECEIVED_LIMIT};
 
 /// Errors returned by capability operations (ADR-0005 §6).
 ///
@@ -79,11 +79,14 @@ pub enum CapError {
     Revoked = 10,
     /// No free derivation-tree node is left (ADR-0010).
     TreeFull = 11,
+    /// The target table already holds its quota of capabilities delegated
+    /// in by other processes (ADR-0011 §4).
+    ReceiveQuotaFull = 12,
 }
 
 impl CapError {
     /// Number of variants; sizes per-error counters.
-    pub const COUNT: usize = 12;
+    pub const COUNT: usize = 13;
 
     /// Every variant, in discriminant order (`ALL[e.index()] == e`).
     pub const ALL: [CapError; Self::COUNT] = [
@@ -99,6 +102,7 @@ impl CapError {
         CapError::ObjectGone,
         CapError::Revoked,
         CapError::TreeFull,
+        CapError::ReceiveQuotaFull,
     ];
 
     /// Dense index in `0..COUNT`, for per-error counters.

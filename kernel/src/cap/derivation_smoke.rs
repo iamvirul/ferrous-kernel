@@ -116,12 +116,13 @@ fn run_checks() {
         Ok(ENDPOINT),
         "the delegate keeps its capability after the delegator deletes"
     );
-    // a_root, a_read, B's unheld interior node, and C's copy.
-    assert_eq!(a.revoke(a_root), Ok(4));
+    // a_root, a_read and C's copy. B's removed node was spliced out, so
+    // it no longer uses the pool.
+    assert_eq!(a.revoke(a_root), Ok(3));
     assert_eq!(c.lookup(c_cap), Err(CapError::Revoked));
     assert_eq!(a.lookup(a_read), Err(CapError::Revoked));
     log::info!(
-        "[OK] 25.4) remove keeps delegated children; revoking the root reaches them (4 revoked)"
+        "[OK] 25.4) remove keeps delegated children; revoking the root reaches them (3 revoked)"
     );
 
     // Leave a live chain behind so 25.5 also checks Drop releases nodes.

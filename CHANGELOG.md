@@ -360,9 +360,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   - `revoke` frees a node's whole subtree, then any ancestors left unheld
     and childless, in one iterative pass: O(subtree + reclaimed ancestors),
     bounded by the pool.
-  - `release`, a plain delete, keeps a node with children as an unheld
-    interior node, so delegated copies survive and stay revocable.
-  - Unheld, childless ancestors are freed by an upward cascade.
+  - `release`, a plain delete, frees the node. A node with children is
+    spliced out: its children move up to its parent (or become roots), so
+    delegated copies survive and stay revocable from every ancestor.
+    Every live node is held, so the pool holds no more nodes than the
+    tables hold capabilities (amended in Phase 2.3.3).
   - A node whose generation would wrap is retired.
 - Table slots now hold a `CapEntry`: the capability plus its `NodeId`.
   Slots are 28 bytes, so a table is 7 KiB. `retain` sweeps dead entries,
@@ -402,6 +404,69 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   mutants. Seven kernel mutants were all caught by the QEMU boot: no release
   on `Drop`, no liveness check, no `GRANT` check, no rollback, no subset
   check, no release on `remove`, and `derive` wrongly requiring `GRANT`.
+
+#### Phase 2.3.3 - Capability Syscalls and the Process Registry (ADR-0011)
+- `ferrous-syscall`:
+  - syscalls 4–8: `sys_cap_info`, `sys_cap_derive`, `sys_cap_delegate`,
+    `sys_cap_revoke` and `sys_cap_remove`;
+  - the errnos `ESRCH`, `EBADF`, `EACCES`, `ENFILE` and `EMFILE`;
+  - `decode_rights_arg`, which rejects (never masks) upper-half bits, and
+    `pack_cap_info`/`unpack_cap_info`, which pack the type in bits 32–39
+    and the rights in 0–31.
+- `ferrous-cap`: entries delegated in from another process are marked
+  *received*. A table accepts at most `RECEIVED_LIMIT` (128) of them, so a
+  flooded process always keeps 127 slots of its own. Past the limit the
+  delegator gets `ReceiveQuotaFull` (`EMFILE`). Slots are now 32 bytes, so
+  a table is 8 KiB.
+- `kernel::task::registry`: a fixed 64-entry pid → `Arc<Process>` table
+  with monotonic, never-reused pids. It provides `create`, `lookup`,
+  `unregister` and `current`.
+- The TCB owner is now atomic, and `scheduler::set_owner` /
+  `current_owner` read and set it. The caller of a capability syscall is
+  the running task's owner, never a user-supplied value. Kernel tasks
+  (pid 0) hold no capabilities.
+- `kernel::syscall::cap`: the five handlers and the `CapError` → errno
+  map. Every "not a live capability of yours" case is `EBADF`. A revoked
+  handle is `EBADF` for every syscall, `remove` included, and its slot is
+  reclaimed. `delegate` checks its source before it resolves the target
+  pid, so a revoked source is `EBADF` even for an unknown pid. A full
+  table or quota is swept of revoked entries before the call reports
+  `EMFILE`.
+- `ferrous-cap`: `DerivationTree::release` splices a released node with
+  children out of the tree instead of keeping it as an unheld interior
+  node (ADR-0010 amendment). Before, a process could derive from its
+  newest capability, remove the previous one, and repeat, filling the
+  shared 4096-node pool (`ENFILE` for everyone) while holding three slots.
+- Boot smoke test 26.1–26.7: the registry; the caller taken from the
+  scheduler; the received quota, a flooded target still deriving, and the
+  quota reopening after revocation; the errno table; argument validation
+  in the handlers and the revoked-source rule for `delegate`; 4096
+  derive-and-remove rounds leaving the node pool unchanged; and no ambient
+  fallback for kernel tasks.
+- The ring-3 test program runs as a registered process (18.2). It holds
+  one harness-minted endpoint capability and reads the delegation target's
+  pid from a slot the harness patches. Its new checks 15–37 cover:
+  - `info`;
+  - `derive`, escalation (`EACCES`), and rights or handles with
+    upper-half or reserved bits set (`EINVAL`/`EBADF`);
+  - `delegate` without `GRANT` (`EACCES`), to an unknown pid (`ESRCH`),
+    and successfully, both of the root and of a derived child;
+  - `revoke` of the delegated derived child (2 revoked: it and the
+    target's copy), leaving its parent intact;
+  - `remove`, plus a stale `remove` (`EBADF`);
+  - slot reuse at a new generation;
+  - `revoke` of the root (4 revoked), plus `remove`/`info` of revoked
+    handles and `delegate` of one to an unknown pid (`EBADF`).
+- Mutation tests caught all 14 mutants tried:
+  - 6 in the pure crates: no quota, counting every entry as received, a
+    quota off-by-one, masking upper rights bits, a wrong info shift, and a
+    missing syscall number;
+  - 8 in the kernel, each through the QEMU boot: delegation never marked
+    received, no sweep on the quota, `remove` without a liveness check,
+    masking rights, a wrong errno for `Revoked`, ignoring the target pid,
+    `current` returning any process, and an ambient fallback to process 1.
+    The last one initially *survived*, and check 26.7 (then 26.6) was
+    added to catch it.
 
 #### Documentation and Tooling
 - README badges: CI, Release, CodeQL, latest release version, license,

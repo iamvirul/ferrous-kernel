@@ -64,6 +64,17 @@ pub enum SyscallNumber {
     /// kernel log. Arguments are validated in every build; output is
     /// emitted only by debug kernels.
     Log = 3,
+    /// `sys_cap_info(handle) -> (type << 32) | rights` (ADR-0011).
+    CapInfo = 4,
+    /// `sys_cap_derive(handle, rights) -> new handle` (ADR-0011).
+    CapDerive = 5,
+    /// `sys_cap_delegate(handle, target_pid, rights) -> handle in the target's
+    /// table` (ADR-0011).
+    CapDelegate = 6,
+    /// `sys_cap_revoke(handle) -> capabilities revoked` (ADR-0011).
+    CapRevoke = 7,
+    /// `sys_cap_remove(handle) -> 0`: delete the caller's copy (ADR-0011).
+    CapRemove = 8,
 }
 
 impl SyscallNumber {
@@ -81,6 +92,11 @@ impl TryFrom<u64> for SyscallNumber {
             1 => Ok(Self::Exit),
             2 => Ok(Self::Yield),
             3 => Ok(Self::Log),
+            4 => Ok(Self::CapInfo),
+            5 => Ok(Self::CapDerive),
+            6 => Ok(Self::CapDelegate),
+            7 => Ok(Self::CapRevoke),
+            8 => Ok(Self::CapRemove),
             _ => Err(SyscallError::NoSys),
         }
     }
@@ -94,10 +110,20 @@ impl TryFrom<u64> for SyscallNumber {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u64)]
 pub enum SyscallError {
+    /// `ESRCH`: no such process (or kernel object).
+    NoProcess = 3,
+    /// `EBADF`: the handle does not name a live capability the caller holds.
+    BadHandle = 9,
+    /// `EACCES`: the capability does not allow this operation.
+    Access = 13,
     /// `EFAULT`: a pointer argument does not name readable user memory.
     Fault = 14,
     /// `EINVAL`: an argument is out of range or malformed.
     Invalid = 22,
+    /// `ENFILE`: the system-wide capability pool is full.
+    SystemCapsFull = 23,
+    /// `EMFILE`: the capability table has no room.
+    TooManyCaps = 24,
     /// `ENOSYS`: unknown or reserved syscall number.
     NoSys = 38,
 }
@@ -134,6 +160,37 @@ pub fn encode_result(result: SyscallResult) -> u64 {
         }
         Err(error) => error.to_return_value(),
     }
+}
+
+// ---------------------------------------------------------------------------
+// Capability syscall arguments (ADR-0011)
+// ---------------------------------------------------------------------------
+
+/// Decode a `u32` rights argument from its 64-bit register.
+///
+/// Only the width is checked here; the kernel then rejects reserved rights
+/// bits. Out-of-range bits are rejected, never masked (ADR-0011 §1).
+///
+/// # Errors
+///
+/// [`SyscallError::Invalid`] if any of bits 32..=63 is set.
+pub const fn decode_rights_arg(raw: u64) -> Result<u32, SyscallError> {
+    if raw > u32::MAX as u64 {
+        Err(SyscallError::Invalid)
+    } else {
+        Ok(raw as u32)
+    }
+}
+
+/// Pack `sys_cap_info`'s result: rights in bits 0..=31, the object type in
+/// bits 32..=39, zero above. Always `<= MAX_SUCCESS_VALUE`.
+pub const fn pack_cap_info(object_type: u8, rights: u32) -> u64 {
+    ((object_type as u64) << 32) | rights as u64
+}
+
+/// Inverse of [`pack_cap_info`]: `(object_type, rights)`.
+pub const fn unpack_cap_info(value: u64) -> (u8, u32) {
+    ((value >> 32) as u8, value as u32)
 }
 
 // ---------------------------------------------------------------------------
@@ -275,6 +332,11 @@ mod tests {
         assert_eq!(SyscallNumber::try_from(1), Ok(SyscallNumber::Exit));
         assert_eq!(SyscallNumber::try_from(2), Ok(SyscallNumber::Yield));
         assert_eq!(SyscallNumber::try_from(3), Ok(SyscallNumber::Log));
+        assert_eq!(SyscallNumber::try_from(4), Ok(SyscallNumber::CapInfo));
+        assert_eq!(SyscallNumber::try_from(5), Ok(SyscallNumber::CapDerive));
+        assert_eq!(SyscallNumber::try_from(6), Ok(SyscallNumber::CapDelegate));
+        assert_eq!(SyscallNumber::try_from(7), Ok(SyscallNumber::CapRevoke));
+        assert_eq!(SyscallNumber::try_from(8), Ok(SyscallNumber::CapRemove));
     }
 
     #[test]
@@ -283,6 +345,11 @@ mod tests {
             SyscallNumber::Exit,
             SyscallNumber::Yield,
             SyscallNumber::Log,
+            SyscallNumber::CapInfo,
+            SyscallNumber::CapDerive,
+            SyscallNumber::CapDelegate,
+            SyscallNumber::CapRevoke,
+            SyscallNumber::CapRemove,
         ] {
             assert_eq!(SyscallNumber::try_from(nr.as_u64()), Ok(nr));
         }
@@ -295,7 +362,7 @@ mod tests {
 
     #[test]
     fn unknown_numbers_return_enosys() {
-        for raw in [4, 0xFFFF, u64::MAX] {
+        for raw in [9, 0xFFFF, u64::MAX] {
             assert_eq!(SyscallNumber::try_from(raw), Err(SyscallError::NoSys));
         }
     }
@@ -307,6 +374,45 @@ mod tests {
         assert_eq!(SyscallError::Fault.to_return_value() as i64, -14);
         assert_eq!(SyscallError::Invalid.to_return_value() as i64, -22);
         assert_eq!(SyscallError::NoSys.to_return_value() as i64, -38);
+    }
+
+    #[test]
+    fn capability_errnos_are_linux_compatible() {
+        assert_eq!(SyscallError::NoProcess.errno(), 3); // ESRCH
+        assert_eq!(SyscallError::BadHandle.errno(), 9); // EBADF
+        assert_eq!(SyscallError::Access.errno(), 13); // EACCES
+        assert_eq!(SyscallError::SystemCapsFull.errno(), 23); // ENFILE
+        assert_eq!(SyscallError::TooManyCaps.errno(), 24); // EMFILE
+    }
+
+    // --- Capability arguments ---
+
+    #[test]
+    fn rights_arg_accepts_any_u32() {
+        assert_eq!(decode_rights_arg(0), Ok(0));
+        assert_eq!(decode_rights_arg(0x1f), Ok(0x1f));
+        assert_eq!(decode_rights_arg(u32::MAX as u64), Ok(u32::MAX));
+    }
+
+    #[test]
+    fn rights_arg_rejects_every_upper_bit() {
+        for bit in 32..64 {
+            assert_eq!(
+                decode_rights_arg(1 << bit),
+                Err(SyscallError::Invalid),
+                "bit {bit}"
+            );
+        }
+    }
+
+    #[test]
+    fn cap_info_packs_type_above_rights() {
+        let v = pack_cap_info(3, 0x0b);
+        assert_eq!(v, 0x0000_0003_0000_000b);
+        assert_eq!(unpack_cap_info(v), (3, 0x0b));
+        let max = pack_cap_info(u8::MAX, u32::MAX);
+        assert!(max <= MAX_SUCCESS_VALUE);
+        assert_eq!(unpack_cap_info(max), (u8::MAX, u32::MAX));
     }
 
     #[test]
