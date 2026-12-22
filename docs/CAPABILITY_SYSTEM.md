@@ -539,21 +539,39 @@ pub enum CapabilityError {
 
 ### Initial Process Capabilities
 
-> [ADR-0012](adr/ADR-0012-initial-capability-space.md) proposes the concrete init manifest (self, frame allocation, endpoint
-> creation, debug log) and replaces the list below once it is accepted.
+Defined by [ADR-0012](adr/ADR-0012-initial-capability-space.md) and implemented by
+`ferrous_cap::INIT_MANIFEST` and `kernel::task::registry`. This is the complete list: the
+kernel grants nothing else to any process.
 
-The init process (first user-space process) receives initial capabilities:
+**Every process**, init included, starts with a capability to itself:
 
-- **Create Endpoint**: To create IPC endpoints
-- **Create Resource Group**: To create resource groups
-- **Allocate Memory**: Limited memory allocation capability
-- **Spawn Process**: To create child processes
+| Slot | Handle constant | Object | Rights | Allows |
+|------|-----------------|--------|--------|--------|
+| 1 | `SELF_HANDLE` | `Process(own pid)` | `READ \| CONTROL` | managing itself; not delegable |
 
-**Bootstrap Process**:
-1. Kernel creates init process
-2. Kernel grants initial system capabilities to init
-3. Init process uses capabilities to set up system
-4. Init delegates capabilities to child processes as needed
+**Init (pid 1)** also starts with the root authorities:
+
+| Slot | Handle constant | Object | Rights | Allows | Enforced |
+|------|-----------------|--------|--------|--------|----------|
+| 2 | `INIT_FRAMES_HANDLE` | `FrameAllocator` | `WRITE \| GRANT` | allocating frames, creating address spaces | no syscall allocates yet |
+| 3 | `INIT_ENDPOINTS_HANDLE` | `EndpointFactory` | `WRITE \| GRANT` | creating IPC endpoints | from 2.4.1 |
+| 4 | `INIT_LOG_HANDLE` | `DebugLog` | `WRITE \| GRANT` | `sys_log` | yes |
+
+The handle constants are in `ferrous-syscall`. They are ABI, so the manifest may only be
+appended to.
+
+**How authority spreads:**
+1. The kernel creates init with the manifest, once per boot.
+2. A child process starts with only itself.
+3. Init, or any holder with `GRANT`, delegates to it with `sys_cap_delegate`. Delegating
+   without `GRANT` lets the child use the authority but not pass it on.
+4. Revoking a capability ends every copy derived from it, in every process.
+
+**Keep the roots.** If init removes or revokes a root, nobody can create another until the
+next boot. Removing one that was already delegated also leaves the copies with no ancestor
+to revoke them from (ADR-0010). Delegate from the root and keep it.
+
+`sys_exit` and `sys_yield` need no capability, because they affect only their caller.
 
 ---
 

@@ -468,6 +468,41 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
     The last one initially *survived*, and check 26.7 (then 26.6) was
     added to catch it.
 
+#### Phase 2.3.4 - Initial Capability Space for Processes (ADR-0012)
+- **ABI change:** `sys_log` takes a capability handle first (`handle, ptr,
+  len`) and needs a `DebugLog` capability with `WRITE`. Any process could
+  log before. The authority is checked before the pointer.
+- `sys_log` prints control characters escaped, so each call writes one
+  line. User text was printed as is, so an embedded newline could forge a
+  kernel log line. `ferrous_syscall::SingleLine` does the escaping.
+- `ferrous-cap`: the object types `FrameAllocator`, `EndpointFactory` and
+  `DebugLog` (discriminants 7–9, rights `WRITE | GRANT`), `SELF_RIGHTS`,
+  and `INIT_MANIFEST`, the one list of authorities the kernel grants.
+- `ferrous-syscall`: the well-known handles `SELF_HANDLE`,
+  `INIT_FRAMES_HANDLE`, `INIT_ENDPOINTS_HANDLE` and `INIT_LOG_HANDLE`.
+- `task::registry`:
+  - `create` gives a process a capability to itself (`READ | CONTROL`, not
+    delegable) and nothing else;
+  - `create_init` creates pid 1 with the manifest, once per boot. Pid 1 is
+    reserved for it, and other pids start at 2;
+  - both grant before they register, so a failed creation registers
+    nothing and releases what it had granted.
+- `ProcessId::object_id`: a process is named by its never-reused pid, which
+  answers ADR-0005's open question about process generations.
+- Boot smoke test 27.1–27.5: rollback of a partly granted init; init holds
+  exactly the manifest, and is created once; a child holds only itself; a
+  child cannot log until init delegates to it, cannot pass that on without
+  `GRANT`, and loses it on revoke. `verify-boot.sh` expects each manifest
+  line, so a new grant fails the boot test until it is reviewed.
+- The ring-3 test program runs as init with its real manifest; the harness
+  no longer mints a capability for it. New checks 38–45 cover the self
+  capability, `sys_log`'s authority checks, delegating a subset to a child
+  and the forged-line attempt.
+- 20 mutants, all caught in the end. One *survived* at first: giving every
+  process a "self" capability that names init. The test compared the
+  capability with the function that had built it. It now checks against the
+  pid directly.
+
 #### Documentation and Tooling
 - README badges: CI, Release, CodeQL, latest release version, license,
   Rust language, and architecture

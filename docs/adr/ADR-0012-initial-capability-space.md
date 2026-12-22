@@ -1,6 +1,6 @@
 # ADR-0012: Initial Capability Space for Processes
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Date:** 2026-12-22  
 **Deciders:** iamvirul  
 **Tags:** phase-2, capabilities, security, process, bootstrap
@@ -373,21 +373,22 @@ rely on is not.
 
 ## Implementation Plan
 
-- [ ] `ferrous-cap`: object types and manifest. Host tests: rights masks, stable
+- [x] `ferrous-cap`: object types and manifest. Host tests: rights masks, stable
   discriminants, every manifest entry valid and unique.
-- [ ] `ferrous-syscall`: the well-known handles, host-tested against ADR-0005's layout.
-- [ ] Registry: `create` with a self capability, `create_init`, the reserved pid, and
+- [x] `ferrous-syscall`: the well-known handles, host-tested against ADR-0005's layout.
+- [x] Registry: `create` with a self capability, `create_init`, the reserved pid, and
   rollback when a grant fails.
-- [ ] `sys_log` authority check, and escaping of control characters (host-tested).
-- [ ] Boot self-test (next free step):
+- [x] `sys_log` authority check, and escaping of control characters (host-tested).
+- [x] Boot self-test (next free step):
+  - a creation whose grants do not all fit registers nothing and releases the rest;
   - init holds exactly the manifest;
   - a child holds exactly its self capability, and cannot delegate it;
   - a second init is refused;
   - a child cannot log until init delegates `DebugLog` to it, and cannot pass it on.
-- [ ] Ring-3 test program, running as init: it logs through its handle, is refused with a
+- [x] Ring-3 test program, running as init: it logs through its handle, is refused with a
   null, wrong-type or `WRITE`-less handle, fails to forge a kernel line with an embedded
   newline, and delegates a subset to a child.
-- [ ] Docs: the manifest in `CAPABILITY_SYSTEM.md`, ADR-0007's number table,
+- [x] Docs: the manifest in `CAPABILITY_SYSTEM.md`, ADR-0007's number table,
   `BOOT_ARCHITECTURE.md`, ARCHITECTURE, ROADMAP and the CHANGELOG.
 
 ---
@@ -424,6 +425,16 @@ rely on is not.
 ## Status History
 
 - 2026-12-22: Created (Status: Proposed)
+- 2026-12-22: Accepted (PR #183). Implemented in:
+  - `ferrous-cap`: the three authority types, `SELF_RIGHTS` and `INIT_MANIFEST`;
+  - `ferrous-syscall`: the well-known handles and `SingleLine`;
+  - `kernel/src/task/registry.rs`: `create`, `create_init` and the reserved pid;
+  - `kernel/src/syscall/`: the authority check in `sys_log`.
+
+  Validated in QEMU in debug and release builds by boot checks 27.1–27.5 and by the ring-3
+  program, which runs as init (checks 38–45). All 20 mutants tried are caught. One, a self
+  capability that named init in every process, survived until the check stopped comparing
+  the capability with the function that built it.
 
 ---
 
@@ -437,5 +448,5 @@ rely on is not.
 ## Approval
 
 - **Proposed by:** iamvirul on 2026-12-22
-- **Accepted by:** —
+- **Accepted by:** iamvirul on 2026-12-22 (PR #183)
 - **Reviewed by:** —
