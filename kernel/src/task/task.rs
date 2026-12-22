@@ -297,8 +297,9 @@ pub struct TaskControlBlock {
     ///
     /// Cached from the owning process's address space at creation, so a
     /// context switch needs no process lookup (ADR-0008). Kernel-only tasks
-    /// use the kernel root.
-    page_table_root: u64,
+    /// use the kernel root. Atomic so `scheduler::adopt_address_space` can
+    /// change it through the shared task table (ADR-0013 §5).
+    page_table_root: AtomicU64,
     /// x87 / SSE state, saved while the task is switched out (ADR-0008 §5).
     /// Crate-private: safe code outside the kernel must not be able to
     /// corrupt a resumable state.
@@ -370,7 +371,7 @@ impl TaskControlBlock {
             priority,
             time_slice: Self::DEFAULT_TIME_SLICE,
             owner_pid: AtomicU64::new(owner_pid.as_u64()),
-            page_table_root,
+            page_table_root: AtomicU64::new(page_table_root),
             fpu: FpuState::initial(),
             cpu_ticks: AtomicU64::new(0),
         }
@@ -421,7 +422,13 @@ impl TaskControlBlock {
 
     /// Physical address of the PML4 this task runs under (its CR3 value).
     pub fn page_table_root(&self) -> u64 {
-        self.page_table_root
+        self.page_table_root.load(Ordering::Acquire)
+    }
+
+    /// Record a new root. Only for `scheduler::adopt_address_space`, which
+    /// loads CR3 with it.
+    pub(crate) fn set_page_table_root(&self, root: u64) {
+        self.page_table_root.store(root, Ordering::Release);
     }
 
     /// Timer ticks this task has spent running.

@@ -2725,8 +2725,9 @@ unsafe fn kernel_user_mode_smoke_test() {
     let new_pml4 = &mut *(aspace.pml4_phys() as *mut ferrous_kernel::memory::paging::PageTable);
     *new_pml4.entry_mut(0) = *boot_pml4.entry(0);
 
-    // Switch to the new address space.
-    aspace.switch_to();
+    // Enter the new address space, and record it with the scheduler: the
+    // program is switched out whenever it blocks (ADR-0013 §5).
+    ferrous_kernel::sched::scheduler::adopt_address_space(aspace.pml4_phys());
 
     // Step 17.5 — Jump to ring 3 via IRETQ.
     //
