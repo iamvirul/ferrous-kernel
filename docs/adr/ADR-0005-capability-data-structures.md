@@ -569,6 +569,8 @@ guarantee at runtime with far less machinery. Typed helper methods recover reada
 - **Open question for 2.3.4:** whether `ProcessId`, which is monotonic and never
   reused, needs an object generation at all, or whether processes get an object table
   for uniformity. The `ObjectRef::Process(ObjectId)` shape supports either.
+  *[ADR-0012](ADR-0012-initial-capability-space.md) §2 proposes the answer: none is needed,
+  and the never-reused pid fills the `ObjectId`.*
 
 ---
 
