@@ -529,8 +529,28 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   and closing through real syscalls.
 - 30 mutants, all caught: 13 in the kernel, each booted in QEMU, and 17 in
   the pure crates.
-- Not yet: sending and receiving, with the per-task message slots, are
-  Phase 2.4.2.
+
+#### Phase 2.4.2 - Synchronous Send, Receive and Call (ADR-0013)
+- New syscalls: `sys_ipc_send` (11), `sys_ipc_receive` (12),
+  `sys_ipc_call` (13) and `sys_ipc_reply` (14). Handles and rights are
+  checked first, then pointers, then the message. A bad output buffer is
+  refused before anything is sent or taken.
+- `ferrous_ipc::Exchange`: one message slot per task, how each wait ended,
+  and which caller each task owes an answer. A server that receives again
+  or ends without answering lets its caller go with `EPIPE`. A server may
+  call another before it answers.
+- `scheduler::block_current_with`: a task queues itself and blocks in one
+  interrupt-disabled scope, so its wake-up cannot be lost in between.
+- `scheduler::adopt_address_space` changes CR3 and the task's recorded
+  page-table root together, and `switch_to` asserts that they agree.
+- `copy_to_user`: requires every page to be present, user-accessible and
+  writable at every level.
+- Boot smoke test 29.1–29.6: both orders of arrival; nested calls;
+  abandoned calls; closing in every state; 3000 concurrent calls; and a
+  pending preemption forced between queueing and blocking. Ring-3 checks
+  54–67 exchange messages with a kernel task.
+- 31 mutants, all caught. One that brought back the lost wake-up survived
+  3000 calls, which is why 29.6 forces the timing.
 
 #### Documentation and Tooling
 - README badges: CI, Release, CodeQL, latest release version, license,
@@ -542,6 +562,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   v0.1.0 completion status
 
 ### Fixed
+
+#### Phase 2.4.2 - Ring-3 address space across a context switch
+- The ring-3 test program's page tables were loaded without telling the
+  scheduler, so the program would have resumed with its memory unmapped
+  the first time it was switched out. Nothing had triggered it, because no
+  other task was runnable while it ran.
 
 #### Phase 2.1.4 - Kernel/User Mode Transition (ring 3 round trip now validated in QEMU)
 - Boot: switch to `KERNEL_STACK` in `kernel_entry` before calling

@@ -132,13 +132,14 @@ The privileged kernel core consists of six major subsystems:
 - `Endpoint` — a FIFO of tasks blocked sending or receiving; senders block until a receiver takes the message, so it holds no messages. States Open, Waiting and Closed. The kernel keeps up to 128 in a generation-checked `ObjectTable` (`lib/ipc`, `kernel/src/ipc/`, Phase 2.4.1, ADR-0006)
 - `Message` — fixed 128-byte `repr(C)` ABI type: label, kernel-set badge, six words, four capability slots and one buffer reference (`lib/ipc`, ADR-0006)
 - `Channel` — two endpoints, one per direction, that close together (`lib/ipc`, ADR-0006)
+- `Exchange` — one message slot per task, how each wait ended, and which caller each task must answer. A server that receives again or ends without answering lets its caller go with `EPIPE` (`lib/ipc`, Phase 2.4.2, ADR-0013)
 - `SharedMemory` - Capability-controlled shared memory regions
 
 **Message Passing Model**:
 - Send/receive operations require endpoint capabilities
 - Messages can carry capability transfers
-- Blocking and non-blocking variants
-- Timeouts and cancellation support
+- Send, receive and call block (implemented); a task queues and blocks in one interrupt-disabled scope, so its wake-up cannot be lost
+- Non-blocking variants and timeouts are not implemented
 
 **Safety Guarantees**:
 - Message buffers are type-safe (Rust types)
@@ -146,7 +147,7 @@ The privileged kernel core consists of six major subsystems:
 - Shared memory access controlled by capabilities
 
 **Related Documents**:
-- Detailed design: `docs/IPC_ARCHITECTURE.md` (Phase 0 deliverable), superseded in part by [ADR-0006](adr/ADR-0006-ipc-mechanism.md)
+- Detailed design: `docs/IPC_ARCHITECTURE.md` (Phase 0 deliverable), superseded in part by [ADR-0006](adr/ADR-0006-ipc-mechanism.md) and [ADR-0013](adr/ADR-0013-synchronous-send-receive-call.md)
 
 ---
 
@@ -260,8 +261,10 @@ The privileged kernel core consists of six major subsystems:
 Ferrous provides a capability-based system call interface:
 
 **Core System Calls**:
-- `send(endpoint, message)` - Send message to endpoint
-- `receive(endpoint, buffer)` - Receive message from endpoint
+- `ipc_send(endpoint, message)` - Send message to endpoint (implemented)
+- `ipc_receive(endpoint, buffer)` - Receive message from endpoint (implemented)
+- `ipc_call(endpoint, message, reply)` - Send and wait for the answer (implemented)
+- `ipc_reply(message)` - Answer the call received last (implemented)
 - `grant(capability, process)` - Transfer capability to process
 - `revoke(capability)` - Revoke capability
 - `derive(capability, restrictions)` - Create restricted capability

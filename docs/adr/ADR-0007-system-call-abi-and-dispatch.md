@@ -58,6 +58,7 @@ every user-memory access goes through `UserPtr<T>` plus a page-table walk that r
 | 3 | `sys_log` | `handle, ptr: *const u8, len: u64` | `0` |
 | 4–8 | `sys_cap_info` / `_derive` / `_delegate` / `_revoke` / `_remove` | see [ADR-0011](ADR-0011-capability-syscalls-and-process-registry.md) | see ADR-0011 |
 | 9–10 | `sys_endpoint_create` / `sys_endpoint_close` | see [ADR-0006](ADR-0006-ipc-mechanism.md) | see ADR-0006 |
+| 11–14 | `sys_ipc_send` / `_receive` / `_call` / `_reply` | see [ADR-0013](ADR-0013-synchronous-send-receive-call.md) | `0` |
 
 `sys_log`'s `handle` was added by [ADR-0012](ADR-0012-initial-capability-space.md) §6: it must
 name a debug-log capability, and control characters in the text are printed escaped.
