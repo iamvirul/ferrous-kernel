@@ -503,6 +503,35 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   capability with the function that had built it. It now checks against the
   pid directly.
 
+#### Phase 2.4.1 - IPC Endpoints, Channels and Messages (ADR-0006)
+- `ferrous-ipc` (`lib/ipc`), a new pure crate:
+  - `Message`: 128 bytes, `repr(C)`, with every field's offset checked at
+    compile time. `validate` rejects malformed messages, including a
+    sender-set badge and stale data in unused slots.
+  - `Endpoint`: a FIFO of blocked tasks. Senders and receivers share one
+    queue, because they never wait at the same time. Its state (Open,
+    Waiting, Closed) is computed, not stored.
+  - `Channel`: two endpoints, one per direction.
+- `ferrous-cap`: `ObjectTable`, the generation-checked kernel object table
+  ADR-0005 described. `CONTROL` is now valid for endpoints and means close.
+- `kernel::ipc`: a static table of 128 endpoints. Closing wakes every
+  waiter and frees the slot at once; closing half of a channel closes both
+  halves; unregistering a process closes the endpoints it created. A
+  creation that fails leaves nothing behind.
+- New syscalls: `sys_endpoint_create` (9) requires `EndpointFactory` with
+  `WRITE`, so that part of init's manifest is now enforced.
+  `sys_endpoint_close` (10) requires `CONTROL`. New errno `EPIPE` for a
+  closed endpoint.
+- Boot smoke test 28.1–28.5: the factory and `CONTROL` checks; `EPIPE`
+  through a stale capability after its slot is reused; rollback when either
+  table is full; two tasks blocked on a channel both woken by closing one
+  half; and cleanup when the owner goes. Ring-3 checks 46–53 cover creating
+  and closing through real syscalls.
+- 30 mutants, all caught: 13 in the kernel, each booted in QEMU, and 17 in
+  the pure crates.
+- Not yet: sending and receiving, with the per-task message slots, are
+  Phase 2.4.2.
+
 #### Documentation and Tooling
 - README badges: CI, Release, CodeQL, latest release version, license,
   Rust language, and architecture

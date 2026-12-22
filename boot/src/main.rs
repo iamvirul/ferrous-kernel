@@ -1882,6 +1882,11 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
             ferrous_kernel::task::init_smoke_test();
             serial_write_str("[OK] Initial capability space smoke test complete\r\n");
 
+            // Phase 2.4.1 — IPC endpoints and channels (ADR-0006).
+            serial_write_str("\r\n[...] IPC endpoint smoke test (Phase 2.4.1)\r\n");
+            ferrous_kernel::ipc::smoke_test();
+            serial_write_str("[OK] IPC endpoint smoke test complete\r\n");
+
             // ---------------------------------------------------------------
             // Step 17: Kernel / User Mode Transition smoke test (Phase 2.1.4)
             //
@@ -2264,6 +2269,72 @@ global_asm!(
     "cmp rax, rdx",
     "mov edi, 32",
     "jne 80f",
+    // Endpoints (ADR-0006), checked here because the next check revokes the
+    // factory. They leave the slots used below untouched.
+    // 46. endpoint_create with a capability of another type → -EACCES
+    "mov eax, {endpoint_create}",
+    "mov edi, {self_cap}",
+    "syscall",
+    "cmp rax, {eacces}",
+    "mov edi, 46",
+    "jne 80f",
+    // 47. endpoint_create(factory) → handle. R15 holds it.
+    "mov eax, {endpoint_create}",
+    "mov rdi, {root}",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 47",
+    "js 80f",
+    "mov r15, rax",
+    // 48. cap_info → (Endpoint << 32) | READ | WRITE | GRANT | CONTROL
+    "mov eax, {cap_info}",
+    "mov rdi, r15",
+    "syscall",
+    "mov rdx, {endpoint_info}",
+    "cmp rax, rdx",
+    "mov edi, 48",
+    "jne 80f",
+    // 49. derive(endpoint, WRITE): a send-only capability. RBX holds it.
+    "mov eax, {cap_derive}",
+    "mov rdi, r15",
+    "mov esi, {use_}",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 49",
+    "js 80f",
+    "mov rbx, rax",
+    // 50. endpoint_close through it: no CONTROL → -EACCES
+    "mov eax, {endpoint_close}",
+    "mov rdi, rbx",
+    "syscall",
+    "cmp rax, {eacces}",
+    "mov edi, 50",
+    "jne 80f",
+    // 51. endpoint_close(endpoint) → 0
+    "mov eax, {endpoint_close}",
+    "mov rdi, r15",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 51",
+    "jnz 80f",
+    // 52. close it again: the endpoint is gone → -EPIPE
+    "mov eax, {endpoint_close}",
+    "mov rdi, r15",
+    "syscall",
+    "cmp rax, {epipe}",
+    "mov edi, 52",
+    "jne 80f",
+    // 53. the capabilities outlive the endpoint; removing them → 0
+    "mov eax, {cap_remove}",
+    "mov rdi, rbx",
+    "syscall",
+    "mov rbx, rax",
+    "mov eax, {cap_remove}",
+    "mov rdi, r15",
+    "syscall",
+    "or rax, rbx",
+    "mov edi, 53",
+    "jnz 80f",
     // 33. revoke(root) → 4: root, both remaining children, and the
     //     target's copy of the root
     "mov eax, {cap_revoke}",
@@ -2426,6 +2497,8 @@ global_asm!(
     cap_delegate = const ferrous_syscall::SyscallNumber::CapDelegate as u64,
     cap_revoke = const ferrous_syscall::SyscallNumber::CapRevoke as u64,
     cap_remove = const ferrous_syscall::SyscallNumber::CapRemove as u64,
+    endpoint_create = const ferrous_syscall::SyscallNumber::EndpointCreate as u64,
+    endpoint_close = const ferrous_syscall::SyscallNumber::EndpointClose as u64,
     self_cap = const ferrous_syscall::SELF_HANDLE,
     log_cap = const ferrous_syscall::INIT_LOG_HANDLE,
     root = const ferrous_syscall::INIT_ENDPOINTS_HANDLE,
@@ -2433,6 +2506,7 @@ global_asm!(
     // a change to either breaks this program.
     self_info = const ferrous_syscall::pack_cap_info(1, 0b1_0001),
     root_info = const ferrous_syscall::pack_cap_info(8, 0b1010),
+    endpoint_info = const ferrous_syscall::pack_cap_info(3, 0b1_1011),
     child = const cap_handle(5, 1),
     slot6_gen1 = const cap_handle(6, 1),
     slot6_gen2 = const cap_handle(6, 2),
@@ -2449,6 +2523,7 @@ global_asm!(
     ebadf = const -(ferrous_syscall::SyscallError::BadHandle as i64),
     eacces = const -(ferrous_syscall::SyscallError::Access as i64),
     esrch = const -(ferrous_syscall::SyscallError::NoProcess as i64),
+    epipe = const -(ferrous_syscall::SyscallError::EndpointClosed as i64),
 );
 
 // ---------------------------------------------------------------------------

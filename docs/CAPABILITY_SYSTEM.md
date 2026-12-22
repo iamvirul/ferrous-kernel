@@ -554,7 +554,7 @@ kernel grants nothing else to any process.
 | Slot | Handle constant | Object | Rights | Allows | Enforced |
 |------|-----------------|--------|--------|--------|----------|
 | 2 | `INIT_FRAMES_HANDLE` | `FrameAllocator` | `WRITE \| GRANT` | allocating frames, creating address spaces | no syscall allocates yet |
-| 3 | `INIT_ENDPOINTS_HANDLE` | `EndpointFactory` | `WRITE \| GRANT` | creating IPC endpoints | from 2.4.1 |
+| 3 | `INIT_ENDPOINTS_HANDLE` | `EndpointFactory` | `WRITE \| GRANT` | creating IPC endpoints | yes |
 | 4 | `INIT_LOG_HANDLE` | `DebugLog` | `WRITE \| GRANT` | `sys_log` | yes |
 
 The handle constants are in `ferrous-syscall`. They are ABI, so the manifest may only be

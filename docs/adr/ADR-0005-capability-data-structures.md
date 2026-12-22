@@ -118,7 +118,7 @@ on the object type:
 | 1 | `WRITE` | send | map writable | — | `out` | — |
 | 2 | `EXECUTE` | — | map executable | — | — | — |
 | 3 | `GRANT` | *may delegate this capability to another table* (all types) |||||
-| 4 | `CONTROL` | — | — | kill / suspend / set priority | — | ack / mask |
+| 4 | `CONTROL` | close | — | kill / suspend / set priority | — | ack / mask |
 | 5–31 | reserved | must be zero |||||
 
 - **Per-type validity.** `ObjectType::valid_rights()` returns the bits that mean something
@@ -132,7 +132,7 @@ on the object type:
   never derived.
 - Meanings for kinds that are not implemented yet (endpoints, memory regions, IRQs) are
   provisional, and the ADR that implements each kind finalizes them
-  ([ADR-0006](ADR-0006-ipc-mechanism.md) proposes the endpoint column). The bit positions do
+  ([ADR-0006](ADR-0006-ipc-mechanism.md) did so for endpoints). The bit positions do
   not move.
 - Why one mask rather than per-type rights types: derivation (`new ⊆ old`) and
   `cap_info` stay uniform, and the syscall ABI needs one `u32` anyway. Typed helpers such

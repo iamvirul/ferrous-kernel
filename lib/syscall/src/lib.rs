@@ -76,6 +76,10 @@ pub enum SyscallNumber {
     CapRevoke = 7,
     /// `sys_cap_remove(handle) -> 0`: delete the caller's copy (ADR-0011).
     CapRemove = 8,
+    /// `sys_endpoint_create(factory) -> handle`: a new endpoint (ADR-0006).
+    EndpointCreate = 9,
+    /// `sys_endpoint_close(handle) -> 0`: close it for everyone (ADR-0006).
+    EndpointClose = 10,
 }
 
 impl SyscallNumber {
@@ -98,6 +102,8 @@ impl TryFrom<u64> for SyscallNumber {
             6 => Ok(Self::CapDelegate),
             7 => Ok(Self::CapRevoke),
             8 => Ok(Self::CapRemove),
+            9 => Ok(Self::EndpointCreate),
+            10 => Ok(Self::EndpointClose),
             _ => Err(SyscallError::NoSys),
         }
     }
@@ -121,10 +127,12 @@ pub enum SyscallError {
     Fault = 14,
     /// `EINVAL`: an argument is out of range or malformed.
     Invalid = 22,
-    /// `ENFILE`: the system-wide capability pool is full.
+    /// `ENFILE`: a system-wide table is full (capability nodes, endpoints).
     SystemCapsFull = 23,
     /// `EMFILE`: the capability table has no room.
     TooManyCaps = 24,
+    /// `EPIPE`: the endpoint is closed.
+    EndpointClosed = 32,
     /// `ENOSYS`: unknown or reserved syscall number.
     NoSys = 38,
 }
@@ -391,6 +399,14 @@ mod tests {
         assert_eq!(SyscallNumber::try_from(6), Ok(SyscallNumber::CapDelegate));
         assert_eq!(SyscallNumber::try_from(7), Ok(SyscallNumber::CapRevoke));
         assert_eq!(SyscallNumber::try_from(8), Ok(SyscallNumber::CapRemove));
+        assert_eq!(
+            SyscallNumber::try_from(9),
+            Ok(SyscallNumber::EndpointCreate)
+        );
+        assert_eq!(
+            SyscallNumber::try_from(10),
+            Ok(SyscallNumber::EndpointClose)
+        );
     }
 
     #[test]
@@ -404,6 +420,8 @@ mod tests {
             SyscallNumber::CapDelegate,
             SyscallNumber::CapRevoke,
             SyscallNumber::CapRemove,
+            SyscallNumber::EndpointCreate,
+            SyscallNumber::EndpointClose,
         ] {
             assert_eq!(SyscallNumber::try_from(nr.as_u64()), Ok(nr));
         }
@@ -416,7 +434,7 @@ mod tests {
 
     #[test]
     fn unknown_numbers_return_enosys() {
-        for raw in [9, 0xFFFF, u64::MAX] {
+        for raw in [11, 0xFFFF, u64::MAX] {
             assert_eq!(SyscallNumber::try_from(raw), Err(SyscallError::NoSys));
         }
     }
@@ -437,6 +455,7 @@ mod tests {
         assert_eq!(SyscallError::Access.errno(), 13); // EACCES
         assert_eq!(SyscallError::SystemCapsFull.errno(), 23); // ENFILE
         assert_eq!(SyscallError::TooManyCaps.errno(), 24); // EMFILE
+        assert_eq!(SyscallError::EndpointClosed.errno(), 32); // EPIPE
     }
 
     // --- Capability arguments ---

@@ -130,9 +130,12 @@ impl ObjectType {
             ObjectType::Process | ObjectType::Task | ObjectType::Irq => {
                 Rights::READ.union(Rights::GRANT).union(Rights::CONTROL)
             }
-            ObjectType::Endpoint | ObjectType::IoPortRange => {
-                Rights::READ.union(Rights::WRITE).union(Rights::GRANT)
-            }
+            // `CONTROL` closes the endpoint (ADR-0006 §6).
+            ObjectType::Endpoint => Rights::READ
+                .union(Rights::WRITE)
+                .union(Rights::GRANT)
+                .union(Rights::CONTROL),
+            ObjectType::IoPortRange => Rights::READ.union(Rights::WRITE).union(Rights::GRANT),
             ObjectType::MemoryRegion => Rights::READ
                 .union(Rights::WRITE)
                 .union(Rights::EXECUTE)
@@ -200,7 +203,7 @@ mod tests {
         assert_eq!(ObjectType::Null.valid_rights(), R::NONE);
         assert_eq!(
             ObjectType::Endpoint.valid_rights(),
-            R::READ | R::WRITE | R::GRANT
+            R::READ | R::WRITE | R::GRANT | R::CONTROL
         );
         assert_eq!(
             ObjectType::MemoryRegion.valid_rights(),

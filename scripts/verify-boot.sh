@@ -317,6 +317,15 @@ EXPECTED_STRINGS=(
     "[OK] 27.5) sys_log: refused until delegated, not passed on without GRANT, revocable"
     "[OK] Initial capability space smoke test complete"
 
+    # Phase 2.4.1 — IPC endpoints and channels (ADR-0006)
+    "IPC endpoint smoke test (Phase 2.4.1)"
+    "[OK] 28.1) creating an endpoint needs the factory; the creator gets every right"
+    "[OK] 28.2) closing needs CONTROL; a stale capability is EPIPE after slot reuse"
+    "[OK] 28.3) failed creations leave nothing: caller's table full, all 128 endpoints in use"
+    "[OK] 28.4) closing one half of a channel wakes the tasks blocked on both"
+    "[OK] 28.5) unregistering a process closes its endpoints and no others"
+    "[OK] IPC endpoint smoke test complete"
+
     # Phase 2.1.4 — Kernel / User Mode Transition
     "Kernel/user mode transition smoke test (Phase 2.1.4)"
     "[OK] 17.1) GDT + TSS loaded (DPL=3 segments active)"
@@ -324,11 +333,12 @@ EXPECTED_STRINGS=(
     "[OK] 17.3) User code + stack pages mapped"
 
     # Phase 2.1.5 — System call interface. The ring-3 program checks every
-    # syscall result itself and exits with code 0 only if all 44 checks
+    # syscall result itself and exits with code 0 only if all 52 checks
     # passed (a non-zero code names the failing check), so this line proves
     # the dispatcher, the error encoding, repeated SYSCALL/SYSRET, and
     # (checks 15-37, ADR-0011) the capability syscalls. It runs as init, so
-    # checks 38-45 cover its initial capabilities and sys_log (ADR-0012).
+    # checks 38-45 cover its initial capabilities and sys_log (ADR-0012), and
+    # checks 46-53 creating and closing an endpoint (ADR-0006).
     "System call interface smoke test (Phase 2.1.5)"
     "[OK] 18.1) Ring-3 syscall test program loaded"
     "sys_exit: process exited with code 0"

@@ -1,0 +1,242 @@
+//! [`Message`]: the fixed-size IPC message (ADR-0006 §3).
+
+use core::mem::{offset_of, size_of};
+
+/// Inline data words in a [`Message`] (48 bytes).
+pub const MAX_MESSAGE_WORDS: usize = 6;
+/// Capability slots in a [`Message`].
+pub const MAX_MESSAGE_CAPS: usize = 4;
+
+/// Names part of a memory buffer sent along with a message. Null (all zero)
+/// means none. Laid out now, used from Phase 2.4.3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(C)]
+pub struct BufferRef {
+    /// Capability handle of the buffer; 0 for none.
+    pub handle: u64,
+    /// First byte.
+    pub offset: u32,
+    /// Number of bytes.
+    pub len: u32,
+}
+
+impl BufferRef {
+    /// No buffer.
+    pub const NULL: BufferRef = BufferRef {
+        handle: 0,
+        offset: 0,
+        len: 0,
+    };
+
+    /// `true` if there is no buffer.
+    pub const fn is_null(&self) -> bool {
+        self.handle == 0
+    }
+}
+
+/// A message, exactly as it is laid out in user memory.
+///
+/// Only integers, so every bit pattern is a valid value. One that comes from
+/// user space must still pass [`validate`](Self::validate) before use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(C)]
+pub struct Message {
+    /// Chosen by the protocol, for example a request number.
+    pub label: u64,
+    /// Identifies the sender to the receiver. Set by the kernel (Phase
+    /// 2.4.4); senders pass 0.
+    pub badge: u64,
+    /// Must be 0. Held for the Phase 3 trace id.
+    pub reserved: u64,
+    /// How many of `words` are used.
+    pub word_count: u8,
+    /// How many of `caps` are used.
+    pub cap_count: u8,
+    /// Must be 0.
+    pub padding: [u8; 6],
+    /// Inline data.
+    pub words: [u64; MAX_MESSAGE_WORDS],
+    /// Capability handles to transfer (from Phase 2.4.4).
+    pub caps: [u64; MAX_MESSAGE_CAPS],
+    /// A buffer to send along (from Phase 2.4.3).
+    pub buffer: BufferRef,
+}
+
+// ADR-0006 §3: the layout is ABI. Each field is pinned, so none can move
+// without failing the build.
+const _: () = {
+    assert!(size_of::<Message>() == 128);
+    assert!(offset_of!(Message, label) == 0);
+    assert!(offset_of!(Message, badge) == 8);
+    assert!(offset_of!(Message, reserved) == 16);
+    assert!(offset_of!(Message, word_count) == 24);
+    assert!(offset_of!(Message, cap_count) == 25);
+    assert!(offset_of!(Message, padding) == 26);
+    assert!(offset_of!(Message, words) == 32);
+    assert!(offset_of!(Message, caps) == 80);
+    assert!(offset_of!(Message, buffer) == 112);
+    assert!(size_of::<BufferRef>() == 16);
+    assert!(offset_of!(BufferRef, handle) == 0);
+    assert!(offset_of!(BufferRef, offset) == 8);
+    assert!(offset_of!(BufferRef, len) == 12);
+};
+
+/// Why a [`Message`] from user space is malformed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageError {
+    /// `word_count` exceeds [`MAX_MESSAGE_WORDS`].
+    TooManyWords,
+    /// `cap_count` exceeds [`MAX_MESSAGE_CAPS`].
+    TooManyCaps,
+    /// `badge`, `reserved` or `padding` is not zero.
+    ReservedNotZero,
+    /// A word or capability slot past its count is not zero. Rejecting it
+    /// keeps a sender from leaking stale data by accident.
+    UnusedNotZero,
+    /// The buffer has an offset or length but no handle.
+    BufferWithoutHandle,
+}
+
+impl Message {
+    /// Check everything the layout alone can decide. Malformed messages are
+    /// rejected, never repaired.
+    ///
+    /// # Errors
+    ///
+    /// The first [`MessageError`] that applies, in declaration order.
+    pub fn validate(&self) -> Result<(), MessageError> {
+        let words = usize::from(self.word_count);
+        let caps = usize::from(self.cap_count);
+        if words > MAX_MESSAGE_WORDS {
+            return Err(MessageError::TooManyWords);
+        }
+        if caps > MAX_MESSAGE_CAPS {
+            return Err(MessageError::TooManyCaps);
+        }
+        if self.badge != 0 || self.reserved != 0 || self.padding != [0; 6] {
+            return Err(MessageError::ReservedNotZero);
+        }
+        if self.words[words..].iter().any(|w| *w != 0) || self.caps[caps..].iter().any(|c| *c != 0)
+        {
+            return Err(MessageError::UnusedNotZero);
+        }
+        if self.buffer.is_null() && self.buffer != BufferRef::NULL {
+            return Err(MessageError::BufferWithoutHandle);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BufferRef, Message, MessageError, MAX_MESSAGE_CAPS, MAX_MESSAGE_WORDS};
+
+    fn full() -> Message {
+        Message {
+            label: 7,
+            word_count: 6,
+            cap_count: 4,
+            words: [1, 2, 3, 4, 5, 6],
+            caps: [0x1_0001; 4],
+            buffer: BufferRef {
+                handle: 0x1_0002,
+                offset: 0,
+                len: 4096,
+            },
+            ..Message::default()
+        }
+    }
+
+    #[test]
+    fn empty_and_full_messages_are_valid() {
+        assert_eq!(Message::default().validate(), Ok(()));
+        assert_eq!(full().validate(), Ok(()));
+    }
+
+    #[test]
+    fn counts_past_the_arrays_are_rejected() {
+        for n in MAX_MESSAGE_WORDS as u8 + 1..=u8::MAX {
+            let m = Message {
+                word_count: n,
+                ..full()
+            };
+            assert_eq!(m.validate(), Err(MessageError::TooManyWords), "{n}");
+        }
+        for n in MAX_MESSAGE_CAPS as u8 + 1..=u8::MAX {
+            let m = Message {
+                cap_count: n,
+                ..full()
+            };
+            assert_eq!(m.validate(), Err(MessageError::TooManyCaps), "{n}");
+        }
+    }
+
+    #[test]
+    fn a_sender_cannot_set_the_badge_or_reserved_fields() {
+        let reserved = Err(MessageError::ReservedNotZero);
+        assert_eq!(Message { badge: 1, ..full() }.validate(), reserved);
+        assert_eq!(
+            Message {
+                reserved: 1,
+                ..full()
+            }
+            .validate(),
+            reserved
+        );
+        for i in 0..6 {
+            let mut m = full();
+            m.padding[i] = 1;
+            assert_eq!(m.validate(), reserved, "padding {i}");
+        }
+    }
+
+    #[test]
+    fn every_slot_past_its_count_must_be_zero() {
+        for used in 0..MAX_MESSAGE_WORDS {
+            for stale in used..MAX_MESSAGE_WORDS {
+                let mut m = Message {
+                    word_count: used as u8,
+                    ..Message::default()
+                };
+                m.words[stale] = 9;
+                assert_eq!(m.validate(), Err(MessageError::UnusedNotZero));
+            }
+        }
+        for used in 0..MAX_MESSAGE_CAPS {
+            for stale in used..MAX_MESSAGE_CAPS {
+                let mut m = Message {
+                    cap_count: used as u8,
+                    ..Message::default()
+                };
+                m.caps[stale] = 9;
+                assert_eq!(m.validate(), Err(MessageError::UnusedNotZero));
+            }
+        }
+    }
+
+    #[test]
+    fn a_used_slot_may_be_zero() {
+        let m = Message {
+            word_count: 6,
+            cap_count: 4,
+            ..Message::default()
+        };
+        assert_eq!(m.validate(), Ok(()), "zero is a value; the count decides");
+    }
+
+    #[test]
+    fn a_buffer_range_needs_a_handle() {
+        for (offset, len) in [(1, 0), (0, 1)] {
+            let buffer = BufferRef {
+                handle: 0,
+                offset,
+                len,
+            };
+            let m = Message {
+                buffer,
+                ..Message::default()
+            };
+            assert_eq!(m.validate(), Err(MessageError::BufferWithoutHandle));
+        }
+    }
+}
