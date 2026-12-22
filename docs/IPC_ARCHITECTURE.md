@@ -4,6 +4,11 @@
 **Date:** 2026-01-04  
 **Status:** Design Phase (Phase 0)
 
+> **[ADR-0006](adr/ADR-0006-ipc-mechanism.md) proposes the concrete Phase 2 design.** Where it
+> differs from this document, it will take precedence once accepted: senders block until a
+> receiver takes the message, so endpoints queue tasks and not messages; endpoints need no
+> `connect` step; and a message carries 48 inline bytes. None of it is implemented yet.
+
 ---
 
 ## Overview
