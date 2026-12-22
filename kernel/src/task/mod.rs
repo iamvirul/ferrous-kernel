@@ -22,10 +22,12 @@
 //!   offsets stable for the context-switch assembly added in Phase 2.2.3.
 
 pub mod elf;
+mod init_smoke;
 pub mod process;
 pub mod registry;
 pub mod task;
 
+pub use init_smoke::smoke_test as init_smoke_test;
 pub use process::{Process, ProcessCreateError, ProcessId, ProcessState, ProcessStateError};
 pub use task::{
     FpuState, RegisterState, TaskControlBlock, TaskId, TaskPriority, TaskState, TaskStateError,

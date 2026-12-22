@@ -14,7 +14,7 @@
 
 use ferrous_syscall::{decode_rights_arg, pack_cap_info, SyscallError, SyscallResult};
 
-use crate::cap::{self, CapError, CapHandle, Rights};
+use crate::cap::{self, CapError, CapHandle, ObjectType, Rights};
 use crate::task::{registry, ProcessId};
 
 /// Map a capability error to its syscall errno (ADR-0011 §2).
@@ -50,6 +50,23 @@ fn rights_arg(raw: u64) -> Result<Rights, SyscallError> {
 
 fn caller() -> Result<alloc::sync::Arc<crate::task::Process>, SyscallError> {
     registry::current().ok_or(SyscallError::BadHandle)
+}
+
+/// Authorize `sys_log`: `handle` must name a [`ObjectType::DebugLog`]
+/// capability of the caller with [`Rights::WRITE`] (ADR-0012 §6).
+///
+/// # Errors
+///
+/// `EBADF` if it is not a live capability of the caller, `EACCES` for the
+/// wrong type or a missing right.
+pub fn authorize_log(handle: u64) -> Result<(), SyscallError> {
+    let handle = handle_arg(handle)?;
+    let process = caller()?;
+    process
+        .capabilities()
+        .check(handle, ObjectType::DebugLog, Rights::WRITE)
+        .map_err(errno)?;
+    Ok(())
 }
 
 /// `sys_cap_info(handle) -> (type << 32) | rights`.

@@ -60,9 +60,10 @@ pub enum SyscallNumber {
     Exit = 1,
     /// `sys_yield() -> 0`: voluntarily give up the CPU.
     Yield = 2,
-    /// `sys_log(ptr: *const u8, len: u64) -> 0`: write UTF-8 text to the
-    /// kernel log. Arguments are validated in every build; output is
-    /// emitted only by debug kernels.
+    /// `sys_log(handle, ptr: *const u8, len: u64) -> 0`: write UTF-8 text to
+    /// the kernel log as one line. `handle` must name a debug-log capability
+    /// with `WRITE` (ADR-0012 §6). Arguments are validated in every build;
+    /// output is emitted only by debug kernels.
     Log = 3,
     /// `sys_cap_info(handle) -> (type << 32) | rights` (ADR-0011).
     CapInfo = 4,
@@ -191,6 +192,59 @@ pub const fn pack_cap_info(object_type: u8, rights: u32) -> u64 {
 /// Inverse of [`pack_cap_info`]: `(object_type, rights)`.
 pub const fn unpack_cap_info(value: u64) -> (u8, u32) {
     ((value >> 32) as u8, value as u32)
+}
+
+// ---------------------------------------------------------------------------
+// Well-known handles (ADR-0012)
+// ---------------------------------------------------------------------------
+
+/// The handle of slot `slot` in a fresh capability table: generation 1,
+/// index in the low 16 bits (ADR-0005 §5).
+const fn first_handle(slot: u16) -> u64 {
+    (1 << 16) | slot as u64
+}
+
+/// Every process: the capability to itself.
+pub const SELF_HANDLE: u64 = first_handle(1);
+/// Init only: authority to allocate physical frames.
+pub const INIT_FRAMES_HANDLE: u64 = first_handle(2);
+/// Init only: authority to create endpoints.
+pub const INIT_ENDPOINTS_HANDLE: u64 = first_handle(3);
+/// Init only: authority to write to the kernel log.
+pub const INIT_LOG_HANDLE: u64 = first_handle(4);
+
+// ---------------------------------------------------------------------------
+// Log text (ADR-0012 §6)
+// ---------------------------------------------------------------------------
+
+/// Displays user text on a single line: control characters, newlines
+/// included, are written escaped (`\n`, `\u{1b}`).
+///
+/// Printed raw, a newline would let a process forge a kernel log line, and
+/// an escape sequence would let it drive the terminal showing the log.
+///
+/// Escaping lengthens text by at most [`SingleLine::MAX_EXPANSION`] times,
+/// so one `sys_log` call prints a bounded amount.
+#[derive(Debug, Clone, Copy)]
+pub struct SingleLine<'a>(pub &'a str);
+
+impl SingleLine<'_> {
+    /// Most output bytes per input byte: `\u{1b}` for a one-byte character.
+    pub const MAX_EXPANSION: usize = 6;
+}
+
+impl core::fmt::Display for SingleLine<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        use core::fmt::Write;
+        for c in self.0.chars() {
+            if c.is_control() {
+                write!(f, "{}", c.escape_default())?;
+            } else {
+                f.write_char(c)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -436,6 +490,60 @@ mod tests {
     #[should_panic(expected = "collides with the error range")]
     fn success_in_error_range_panics_in_debug() {
         encode_result(Ok(u64::MAX));
+    }
+
+    // --- Well-known handles ---
+
+    #[test]
+    fn well_known_handles_are_slots_1_to_4_at_generation_1() {
+        assert_eq!(
+            [
+                SELF_HANDLE,
+                INIT_FRAMES_HANDLE,
+                INIT_ENDPOINTS_HANDLE,
+                INIT_LOG_HANDLE
+            ],
+            [0x1_0001, 0x1_0002, 0x1_0003, 0x1_0004]
+        );
+    }
+
+    // --- Log text ---
+
+    #[test]
+    fn single_line_keeps_printable_text() {
+        for text in ["", "hello", "héllo → 世界", r"a\b"] {
+            assert_eq!(std::format!("{}", SingleLine(text)), text);
+        }
+    }
+
+    #[test]
+    fn single_line_cannot_forge_a_log_line() {
+        let forged = "\r\n[INFO ] ferrous_kernel: fake";
+        let shown = std::format!("{}", SingleLine(forged));
+        assert_eq!(shown, r"\r\n[INFO ] ferrous_kernel: fake");
+    }
+
+    #[test]
+    fn single_line_output_is_bounded() {
+        let mut worst = 0;
+        for c in char::MIN..=char::MAX {
+            let mut buf = [0; 4];
+            let text: &str = c.encode_utf8(&mut buf);
+            let shown = std::format!("{}", SingleLine(text)).len();
+            assert!(shown <= SingleLine::MAX_EXPANSION * text.len(), "{c:?}");
+            worst = worst.max(shown / text.len());
+        }
+        assert_eq!(worst, SingleLine::MAX_EXPANSION, "the bound is tight");
+    }
+
+    #[test]
+    fn single_line_escapes_every_control_character() {
+        for c in (0..=0x9fu8).map(char::from).filter(|c| c.is_control()) {
+            let text = std::string::String::from(c);
+            let shown = std::format!("{}", SingleLine(&text));
+            assert!(!shown.chars().any(char::is_control), "{c:?} -> {shown:?}");
+            assert!(shown.starts_with('\\'), "{c:?} -> {shown:?}");
+        }
     }
 
     // --- UserPtr bounds ---

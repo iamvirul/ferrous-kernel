@@ -5,10 +5,19 @@
 //! model (ADR-0003) may replace the storage. The functions here are its
 //! interface.
 //!
+//! # Creation (ADR-0012)
+//!
+//! Every registered process holds a capability to itself in slot 1.
+//! [`create`] grants nothing else, and takes no argument that could.
+//! [`create_init`] also grants [`INIT_MANIFEST`]. Both grant first and
+//! register last, so no other process ever sees a half-initialized table.
+//!
 //! # Invariants
 //!
-//! - Pids are monotonic from 1 and never reused (pid 0 is the kernel, which
-//!   has no `Process`), so a stale pid can never name a newer process.
+//! - Pids are never reused: [`INIT_PID`] is reserved for init, which is
+//!   created once per boot, and the others are monotonic from there (pid 0
+//!   is the kernel, which has no `Process`). A stale pid can never name a
+//!   newer process.
 //! - Processes live behind an `Arc`. [`lookup`] clones it and releases the
 //!   registry lock before returning, so callers never hold the registry
 //!   lock while taking a capability lock, and a process unregistered
@@ -17,64 +26,164 @@
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use ferrous_syscall::{INIT_ENDPOINTS_HANDLE, INIT_FRAMES_HANDLE, INIT_LOG_HANDLE, SELF_HANDLE};
+
 use super::{Process, ProcessCreateError, ProcessId};
+use crate::cap::{mint_into, CapHandle, Grant, ObjectRef, INIT_MANIFEST, SELF_RIGHTS};
 use crate::sync::IrqSpinLock;
 
 /// Most processes registered at once (matches the 64-slot task table).
 pub const MAX_PROCESSES: usize = 64;
 
-/// The first pid handed out; 0 is the kernel.
-const FIRST_PID: u64 = 1;
+/// The pid of the init process, whatever order processes are created in.
+pub const INIT_PID: ProcessId = ProcessId::new(1);
 
-static REGISTRY: IrqSpinLock<[Option<Arc<Process>>; MAX_PROCESSES]> =
-    IrqSpinLock::new([const { None }; MAX_PROCESSES]);
+/// The well-known handle of each [`INIT_MANIFEST`] entry.
+const INIT_HANDLES: [u64; INIT_MANIFEST.len()] =
+    [INIT_FRAMES_HANDLE, INIT_ENDPOINTS_HANDLE, INIT_LOG_HANDLE];
 
-static NEXT_PID: AtomicU64 = AtomicU64::new(FIRST_PID);
+/// The registered processes, and whether init was ever one of them.
+pub(super) struct Registry {
+    slots: [Option<Arc<Process>>; MAX_PROCESSES],
+    init_created: bool,
+}
 
-/// Create a process with the next pid and register it.
+impl Registry {
+    pub(super) const fn new() -> Self {
+        Self {
+            slots: [const { None }; MAX_PROCESSES],
+            init_created: false,
+        }
+    }
+
+    /// Register `process`. For [`INIT_PID`] this succeeds once, even if init
+    /// is removed later: pid 1 is never reused.
+    pub(super) fn publish(&mut self, process: &Arc<Process>) -> Result<(), ProcessCreateError> {
+        let is_init = process.id == INIT_PID;
+        if is_init && self.init_created {
+            return Err(ProcessCreateError::InitExists);
+        }
+        let slot = self
+            .slots
+            .iter_mut()
+            .find(|s| s.is_none())
+            .ok_or(ProcessCreateError::TableFull)?;
+        *slot = Some(Arc::clone(process));
+        self.init_created |= is_init;
+        Ok(())
+    }
+
+    pub(super) fn remove(&mut self, pid: ProcessId) -> Option<Arc<Process>> {
+        self.slots
+            .iter_mut()
+            .find(|s| s.as_ref().is_some_and(|p| p.id == pid))
+            .and_then(Option::take)
+    }
+
+    fn find(&self, pid: ProcessId) -> Option<Arc<Process>> {
+        self.slots.iter().flatten().find(|p| p.id == pid).cloned()
+    }
+
+    fn len(&self) -> usize {
+        self.slots.iter().flatten().count()
+    }
+}
+
+static REGISTRY: IrqSpinLock<Registry> = IrqSpinLock::new(Registry::new());
+
+static NEXT_PID: AtomicU64 = AtomicU64::new(INIT_PID.as_u64() + 1);
+
+/// Create a process holding only the capability to itself, and register it.
+/// Anything else it may do must be delegated to it.
 ///
 /// The process (and its 8 KiB capability table) is built outside the
-/// registry lock. A pid consumed by a failed registration is never reused.
+/// registry lock. A pid consumed by a failed creation is never reused.
 ///
 /// # Errors
 ///
 /// - [`ProcessCreateError::TableFull`] if [`MAX_PROCESSES`] are registered.
 /// - [`ProcessCreateError::OutOfMemory`] if the heap cannot provide it.
+/// - [`ProcessCreateError::Capability`] if its self capability cannot be
+///   minted.
 pub fn create() -> Result<Arc<Process>, ProcessCreateError> {
     if registered() >= MAX_PROCESSES {
         return Err(ProcessCreateError::TableFull);
     }
     let pid = ProcessId::new(NEXT_PID.fetch_add(1, Ordering::Relaxed));
-    let process = Arc::new(Process::new(pid)?);
-    let mut slots = REGISTRY.lock();
-    let slot = slots
-        .iter_mut()
-        .find(|s| s.is_none())
-        .ok_or(ProcessCreateError::TableFull)?;
-    *slot = Some(Arc::clone(&process));
-    drop(slots);
+    let process = build(pid)?;
+    REGISTRY.lock().publish(&process)?;
     log::debug!("process.create pid={pid}");
     Ok(process)
 }
 
+/// Create the init process: [`INIT_PID`], holding itself and every root
+/// authority in [`INIT_MANIFEST`] at its well-known handle.
+///
+/// If a grant fails, everything granted so far is released with the process
+/// and nothing is registered, so the call can be retried.
+///
+/// # Errors
+///
+/// [`ProcessCreateError::InitExists`] once init has been created, or any
+/// error of [`create`].
+pub fn create_init() -> Result<Arc<Process>, ProcessCreateError> {
+    if REGISTRY.lock().init_created {
+        return Err(ProcessCreateError::InitExists);
+    }
+    let process = build(INIT_PID)?;
+    for (grant, handle) in INIT_MANIFEST.into_iter().zip(INIT_HANDLES) {
+        grant_at(&process, grant, handle)?;
+    }
+    REGISTRY.lock().publish(&process)?;
+    log_manifest(&process);
+    Ok(process)
+}
+
+/// An unregistered process holding only the capability to itself.
+fn build(pid: ProcessId) -> Result<Arc<Process>, ProcessCreateError> {
+    let process = Arc::new(Process::new(pid)?);
+    let to_self = Grant {
+        object: ObjectRef::Process(pid.object_id()),
+        rights: SELF_RIGHTS,
+    };
+    grant_at(&process, to_self, SELF_HANDLE)?;
+    Ok(process)
+}
+
+/// Mint `grant` into `process`. User space hard-codes the initial handles,
+/// so landing on any other one is a kernel bug.
+fn grant_at(process: &Process, grant: Grant, expected: u64) -> Result<(), ProcessCreateError> {
+    let handle = mint_into(process.capabilities(), grant.object, grant.rights)?;
+    assert_eq!(handle.raw(), expected, "{grant:?} is not at its ABI handle");
+    Ok(())
+}
+
+/// Log every capability init starts with, read back from its table so the
+/// log shows what it holds rather than what was intended.
+fn log_manifest(init: &Process) {
+    for raw in core::iter::once(SELF_HANDLE).chain(INIT_HANDLES) {
+        let held = CapHandle::from_raw(raw).and_then(|h| init.capabilities().lookup(h));
+        match held {
+            Ok(cap) => log::info!(
+                "cap.manifest pid={} handle={raw:#x} type={:?} rights={:#x}",
+                init.id,
+                cap.object_type(),
+                cap.rights().bits()
+            ),
+            Err(error) => log::error!("cap.manifest pid={} handle={raw:#x} {error:?}", init.id),
+        }
+    }
+}
+
 /// The registered process with `pid`, if any.
 pub fn lookup(pid: ProcessId) -> Option<Arc<Process>> {
-    REGISTRY
-        .lock()
-        .iter()
-        .flatten()
-        .find(|p| p.id == pid)
-        .cloned()
+    REGISTRY.lock().find(pid)
 }
 
 /// Remove `pid` from the registry and return it. The process itself is
 /// dropped when the last `Arc` goes, which releases its capability space.
 pub fn unregister(pid: ProcessId) -> Option<Arc<Process>> {
-    let removed = REGISTRY
-        .lock()
-        .iter_mut()
-        .find(|s| s.as_ref().is_some_and(|p| p.id == pid))
-        .and_then(Option::take);
+    let removed = REGISTRY.lock().remove(pid);
     if removed.is_some() {
         log::debug!("process.unregister pid={pid}");
     }
@@ -89,5 +198,5 @@ pub fn current() -> Option<Arc<Process>> {
 
 /// Number of registered processes.
 pub fn registered() -> usize {
-    REGISTRY.lock().iter().flatten().count()
+    REGISTRY.lock().len()
 }

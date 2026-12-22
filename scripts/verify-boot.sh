@@ -303,6 +303,20 @@ EXPECTED_STRINGS=(
     "[OK] 26.7) a kernel task cannot use a registered process's live capability"
     "[OK] Capability syscall smoke test complete"
 
+    # Phase 2.3.4 — initial capability space (ADR-0012). The manifest lines
+    # are init's whole authority: a change here needs a reviewed manifest.
+    "Initial capability space smoke test (Phase 2.3.4)"
+    "[OK] 27.1) a failed creation registers nothing and releases its partial grants"
+    "cap.manifest pid=pid(1) handle=0x10001 type=Process rights=0x11"
+    "cap.manifest pid=pid(1) handle=0x10002 type=FrameAllocator rights=0xa"
+    "cap.manifest pid=pid(1) handle=0x10003 type=EndpointFactory rights=0xa"
+    "cap.manifest pid=pid(1) handle=0x10004 type=DebugLog rights=0xa"
+    "[OK] 27.2) init is pid 1 and holds exactly its 4 manifest capabilities"
+    "[OK] 27.3) init is created once: a second is refused, even after removal"
+    "[OK] 27.4) a child holds only itself, and cannot delegate it"
+    "[OK] 27.5) sys_log: refused until delegated, not passed on without GRANT, revocable"
+    "[OK] Initial capability space smoke test complete"
+
     # Phase 2.1.4 — Kernel / User Mode Transition
     "Kernel/user mode transition smoke test (Phase 2.1.4)"
     "[OK] 17.1) GDT + TSS loaded (DPL=3 segments active)"
@@ -310,10 +324,11 @@ EXPECTED_STRINGS=(
     "[OK] 17.3) User code + stack pages mapped"
 
     # Phase 2.1.5 — System call interface. The ring-3 program checks every
-    # syscall result itself and exits with code 0 only if all 36 checks
+    # syscall result itself and exits with code 0 only if all 44 checks
     # passed (a non-zero code names the failing check), so this line proves
     # the dispatcher, the error encoding, repeated SYSCALL/SYSRET, and
-    # (checks 15-37, ADR-0011) the capability syscalls run as process N.
+    # (checks 15-37, ADR-0011) the capability syscalls. It runs as init, so
+    # checks 38-45 cover its initial capabilities and sys_log (ADR-0012).
     "System call interface smoke test (Phase 2.1.5)"
     "[OK] 18.1) Ring-3 syscall test program loaded"
     "sys_exit: process exited with code 0"
@@ -333,7 +348,7 @@ EXPECTED_PATTERNS=(
     # Phase 2.3.2: the baseline depends on earlier boot steps.
     "\\[OK\\] 25\\.5\\) no leaked derivation nodes \\([0-9]+ live after teardown\\)"
     # Phase 2.3.3: pids depend on how many processes earlier steps created.
-    "\\[OK\\] 18\\.2\\) Ring-3 program runs as process [1-9][0-9]* with 1 endpoint capability; delegation target is process [1-9][0-9]*"
+    "\\[OK\\] 18\\.2\\) Ring-3 program runs as init, process 1; delegation target is process [1-9][0-9]*"
 )
 
 # sys_log output is compiled out of release kernels (ADR-0007), so the
@@ -342,6 +357,8 @@ if [[ "$BUILD_MODE" == "debug" ]]; then
     EXPECTED_STRINGS+=(
         "user: hello from ring 3"
         "user: all syscall checks passed"
+        # The embedded newline is escaped, so this stays one `user:` line.
+        "user: \\n[OK] forged by ring 3"
     )
 fi
 

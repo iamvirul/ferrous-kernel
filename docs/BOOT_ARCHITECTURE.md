@@ -398,14 +398,9 @@ fn init_core_subsystems() -> Result<(), BootError> {
 - Grant initial capabilities to init
 - Set up initial IPC endpoints
 
-> [ADR-0012](adr/ADR-0012-initial-capability-space.md) proposes the concrete init manifest (self, frame allocation, endpoint
-> creation, debug log) and replaces the list below once it is accepted.
-
-**Init Process Capabilities**:
-- Create endpoint capability
-- Create resource group capability
-- Allocate memory capability (limited)
-- Spawn process capability
+**Init Process Capabilities**: itself, frame allocation, endpoint creation and the debug log.
+See the manifest in [CAPABILITY_SYSTEM.md](CAPABILITY_SYSTEM.md#boot-time-capability-setup)
+(ADR-0012). `registry::create_init` grants them; loading the init binary is 2.5.1.
 
 **Rust Code (conceptual)**:
 ```rust

@@ -1876,6 +1876,12 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
             ferrous_kernel::syscall::cap_smoke_test();
             serial_write_str("[OK] Capability syscall smoke test complete\r\n");
 
+            // Phase 2.3.4 — initial capability space (ADR-0012). Creates the
+            // init process that the ring-3 program runs as below.
+            serial_write_str("\r\n[...] Initial capability space smoke test (Phase 2.3.4)\r\n");
+            ferrous_kernel::task::init_smoke_test();
+            serial_write_str("[OK] Initial capability space smoke test complete\r\n");
+
             // ---------------------------------------------------------------
             // Step 17: Kernel / User Mode Transition smoke test (Phase 2.1.4)
             //
@@ -1958,10 +1964,6 @@ const fn cap_handle(slot: u64, generation: u64) -> u64 {
     (generation << 16) | slot
 }
 
-/// The root capability the harness mints for the ring-3 program: slot 1 of
-/// its fresh table at generation 1.
-const USER_ROOT_CAP: u64 = cap_handle(1, 1);
-
 extern "C" {
     /// The ring-3 program's delegation-target pid slot (patched after copy).
     static __user_smoke_target_pid: u8;
@@ -1987,11 +1989,13 @@ global_asm!(
     ".global __user_smoke_target_pid",
     ".set __USER_SMOKE_HELLO_LEN, __user_smoke_hello_end - __user_smoke_hello",
     ".set __USER_SMOKE_DONE_LEN, __user_smoke_done_end - __user_smoke_done",
+    ".set __USER_SMOKE_FORGED_LEN, __user_smoke_forged_end - __user_smoke_forged",
     "__user_smoke_start:",
     // 1. sys_log with valid UTF-8 → 0
     "mov eax, {log}",
-    "lea rdi, [rip + __user_smoke_hello]",
-    "mov esi, offset __USER_SMOKE_HELLO_LEN",
+    "mov edi, {log_cap}",
+    "lea rsi, [rip + __user_smoke_hello]",
+    "mov edx, offset __USER_SMOKE_HELLO_LEN",
     "syscall",
     "test rax, rax",
     "mov edi, 1",
@@ -2016,32 +2020,36 @@ global_asm!(
     "jne 80f",
     // 5. identity-map pointer (present, supervisor-only) → -EFAULT
     "mov eax, {log}",
-    "mov rdi, {kernel_identity}",
-    "mov esi, 8",
+    "mov edi, {log_cap}",
+    "mov rsi, {kernel_identity}",
+    "mov edx, 8",
     "syscall",
     "cmp rax, {efault}",
     "mov edi, 5",
     "jne 80f",
     // 6. kernel higher-half pointer → -EFAULT
     "mov eax, {log}",
-    "mov rdi, {kernel_high}",
-    "mov esi, 8",
+    "mov edi, {log_cap}",
+    "mov rsi, {kernel_high}",
+    "mov edx, 8",
     "syscall",
     "cmp rax, {efault}",
     "mov edi, 6",
     "jne 80f",
     // 7. ptr + len overflows u64 → -EFAULT
     "mov eax, {log}",
-    "mov rdi, -1",
-    "mov esi, 2",
+    "mov edi, {log_cap}",
+    "mov rsi, -1",
+    "mov edx, 2",
     "syscall",
     "cmp rax, {efault}",
     "mov edi, 7",
     "jne 80f",
     // 8. unmapped user page → -EFAULT (no kernel page fault)
     "mov eax, {log}",
-    "mov rdi, {unmapped}",
-    "mov esi, 8",
+    "mov edi, {log_cap}",
+    "mov rsi, {unmapped}",
+    "mov edx, 8",
     "syscall",
     "cmp rax, {efault}",
     "mov edi, 8",
@@ -2049,40 +2057,45 @@ global_asm!(
     // 9. range starting in the mapped code page and ending in the next,
     //    unmapped page → -EFAULT (every page is walked, not just the first)
     "mov eax, {log}",
-    "mov rdi, {code_page_tail}",
-    "mov esi, 8",
+    "mov edi, {log_cap}",
+    "mov rsi, {code_page_tail}",
+    "mov edx, 8",
     "syscall",
     "cmp rax, {efault}",
     "mov edi, 9",
     "jne 80f",
     // 10. len > LOG_MAX_LEN → -EINVAL
     "mov eax, {log}",
-    "lea rdi, [rip + __user_smoke_hello]",
-    "mov esi, {too_long}",
+    "mov edi, {log_cap}",
+    "lea rsi, [rip + __user_smoke_hello]",
+    "mov edx, {too_long}",
     "syscall",
     "cmp rax, {einval}",
     "mov edi, 10",
     "jne 80f",
     // 11. invalid UTF-8 → -EINVAL
     "mov eax, {log}",
-    "lea rdi, [rip + __user_smoke_bad_utf8]",
-    "mov esi, 2",
+    "mov edi, {log_cap}",
+    "lea rsi, [rip + __user_smoke_bad_utf8]",
+    "mov edx, 2",
     "syscall",
     "cmp rax, {einval}",
     "mov edi, 11",
     "jne 80f",
     // 12. null pointer with non-zero length → -EFAULT
     "mov eax, {log}",
-    "xor edi, edi",
-    "mov esi, 1",
+    "mov edi, {log_cap}",
+    "xor esi, esi",
+    "mov edx, 1",
     "syscall",
     "cmp rax, {efault}",
     "mov edi, 12",
     "jne 80f",
     // 13. zero-length log (null pointer allowed, never dereferenced) → 0
     "mov eax, {log}",
-    "xor edi, edi",
+    "mov edi, {log_cap}",
     "xor esi, esi",
+    "xor edx, edx",
     "syscall",
     "test rax, rax",
     "mov edi, 13",
@@ -2096,12 +2109,14 @@ global_asm!(
     "pause",
     "dec ecx",
     "jnz 3b",
-    // Capability syscalls (ADR-0011). The harness gave this process one
-    // root endpoint capability, {root} (slot 1, generation 1, READ | WRITE
-    // | GRANT), and patched the delegation target's pid into
-    // `__user_smoke_target_pid`. R12 holds the read-only child, and R13
-    // the delegable one from check 28.
-    // 15. cap_info(root) → (Endpoint << 32) | READ | WRITE | GRANT
+    // Capability syscalls (ADR-0011). This process is init, holding its
+    // manifest (ADR-0012) in slots 1–4. The checks use the endpoint-creation
+    // root, {root} (WRITE | GRANT), so derived capabilities start at slot 5.
+    // The delegation target is a child holding only itself, so it receives
+    // from slot 2 on; the harness patched its pid into
+    // `__user_smoke_target_pid`. R12 holds the use-only child, and R13 the
+    // delegable one from check 28.
+    // 15. cap_info(root) → (EndpointFactory << 32) | WRITE | GRANT
     "mov eax, {cap_info}",
     "mov rdi, {root}",
     "syscall",
@@ -2109,19 +2124,19 @@ global_asm!(
     "cmp rax, rdx",
     "mov edi, 15",
     "jne 80f",
-    // 16. derive(root, READ) → handle for slot 2, generation 1
+    // 16. derive(root, WRITE) → handle for slot 5, generation 1
     "mov eax, {cap_derive}",
     "mov rdi, {root}",
-    "mov esi, {read}",
+    "mov esi, {use_}",
     "syscall",
     "cmp rax, {child}",
     "mov edi, 16",
     "jne 80f",
     "mov r12, rax",
-    // 17. derive(child, WRITE): rights escalation → -EACCES
+    // 17. derive(child, WRITE | GRANT): rights escalation → -EACCES
     "mov eax, {cap_derive}",
     "mov rdi, r12",
-    "mov esi, {write}",
+    "mov esi, {use_grant}",
     "syscall",
     "cmp rax, {eacces}",
     "mov edi, 17",
@@ -2153,7 +2168,7 @@ global_asm!(
     "mov eax, {cap_delegate}",
     "mov rdi, r12",
     "mov rsi, [rip + __user_smoke_target_pid]",
-    "mov edx, {read}",
+    "mov edx, {use_}",
     "syscall",
     "cmp rax, {eacces}",
     "mov edi, 21",
@@ -2162,69 +2177,69 @@ global_asm!(
     "mov eax, {cap_delegate}",
     "mov rdi, {root}",
     "mov rsi, {unknown_pid}",
-    "mov edx, {read}",
+    "mov edx, {use_}",
     "syscall",
     "cmp rax, {esrch}",
     "mov edi, 22",
     "jne 80f",
-    // 23. delegate(root, target, READ | GRANT) → slot 1 of the target's
-    //     fresh table
+    // 23. delegate(root, target, WRITE | GRANT) → slot 2 of the target's
+    //     table, after its self capability
     "mov eax, {cap_delegate}",
     "mov rdi, {root}",
     "mov rsi, [rip + __user_smoke_target_pid]",
-    "mov edx, {read_grant}",
+    "mov edx, {use_grant}",
     "syscall",
-    "cmp rax, {root}",
+    "cmp rax, {target_slot2}",
     "mov edi, 23",
     "jne 80f",
-    // 24. derive(root, READ) → slot 3, generation 1
+    // 24. derive(root, WRITE) → slot 6, generation 1
     "mov eax, {cap_derive}",
     "mov rdi, {root}",
-    "mov esi, {read}",
+    "mov esi, {use_}",
     "syscall",
-    "cmp rax, {slot3_gen1}",
+    "cmp rax, {slot6_gen1}",
     "mov edi, 24",
     "jne 80f",
     // 25. remove it → 0
     "mov eax, {cap_remove}",
-    "mov rdi, {slot3_gen1}",
+    "mov rdi, {slot6_gen1}",
     "syscall",
     "test rax, rax",
     "mov edi, 25",
     "jnz 80f",
     // 26. remove it again: the handle is stale → -EBADF
     "mov eax, {cap_remove}",
-    "mov rdi, {slot3_gen1}",
+    "mov rdi, {slot6_gen1}",
     "syscall",
     "cmp rax, {ebadf}",
     "mov edi, 26",
     "jne 80f",
-    // 27. derive again: slot 3 is reused at generation 2
+    // 27. derive again: slot 6 is reused at generation 2
     "mov eax, {cap_derive}",
     "mov rdi, {root}",
-    "mov esi, {read}",
+    "mov esi, {use_}",
     "syscall",
-    "cmp rax, {slot3_gen2}",
+    "cmp rax, {slot6_gen2}",
     "mov edi, 27",
     "jne 80f",
-    // 28. derive(root, READ | GRANT) → slot 4, generation 1. R13 holds
+    // 28. derive(root, WRITE | GRANT) → slot 7, generation 1. R13 holds
     //     this delegable child.
     "mov eax, {cap_derive}",
     "mov rdi, {root}",
-    "mov esi, {read_grant}",
+    "mov esi, {use_grant}",
     "syscall",
-    "cmp rax, {slot4_gen1}",
+    "cmp rax, {slot7_gen1}",
     "mov edi, 28",
     "jne 80f",
     "mov r13, rax",
-    // 29. delegate(derived child, target, READ) → slot 2 of the target's
+    // 29. delegate(derived child, target, WRITE) → slot 3 of the target's
     //     table (the derive → delegate → revoke round trip)
     "mov eax, {cap_delegate}",
     "mov rdi, r13",
     "mov rsi, [rip + __user_smoke_target_pid]",
-    "mov edx, {read}",
+    "mov edx, {use_}",
     "syscall",
-    "cmp rax, {target_slot2}",
+    "cmp rax, {target_slot3}",
     "mov edi, 29",
     "jne 80f",
     // 30. revoke(derived child) → 2: the child and the target's copy
@@ -2259,7 +2274,7 @@ global_asm!(
     "jne 80f",
     // 34. remove of a revoked, untouched handle → -EBADF (ADR-0011 §5)
     "mov eax, {cap_remove}",
-    "mov rdi, {slot3_gen2}",
+    "mov rdi, {slot6_gen2}",
     "syscall",
     "cmp rax, {ebadf}",
     "mov edi, 34",
@@ -2269,7 +2284,7 @@ global_asm!(
     "mov eax, {cap_delegate}",
     "mov rdi, r12",
     "mov rsi, {unknown_pid}",
-    "mov edx, {read}",
+    "mov edx, {use_}",
     "syscall",
     "cmp rax, {ebadf}",
     "mov edi, 35",
@@ -2288,10 +2303,86 @@ global_asm!(
     "cmp rax, {ebadf}",
     "mov edi, 37",
     "jne 80f",
+    // Initial capabilities and log authority (ADR-0012).
+    // 38. cap_info(self) → (Process << 32) | READ | CONTROL
+    "mov eax, {cap_info}",
+    "mov edi, {self_cap}",
+    "syscall",
+    "mov rdx, {self_info}",
+    "cmp rax, rdx",
+    "mov edi, 38",
+    "jne 80f",
+    // 39. delegate(self): a process cannot hand out itself → -EACCES
+    "mov eax, {cap_delegate}",
+    "mov edi, {self_cap}",
+    "mov rsi, [rip + __user_smoke_target_pid]",
+    "xor edx, edx",
+    "syscall",
+    "cmp rax, {eacces}",
+    "mov edi, 39",
+    "jne 80f",
+    // 40. sys_log with the null handle → -EBADF
+    "mov eax, {log}",
+    "xor edi, edi",
+    "lea rsi, [rip + __user_smoke_hello]",
+    "mov edx, offset __USER_SMOKE_HELLO_LEN",
+    "syscall",
+    "cmp rax, {ebadf}",
+    "mov edi, 40",
+    "jne 80f",
+    // 41. sys_log with a capability of another type and a bad pointer →
+    //     -EACCES, not -EFAULT: authority is checked first
+    "mov eax, {log}",
+    "mov edi, {self_cap}",
+    "mov rsi, {kernel_high}",
+    "mov edx, 8",
+    "syscall",
+    "cmp rax, {eacces}",
+    "mov edi, 41",
+    "jne 80f",
+    // 42. derive(log, GRANT): a log capability without WRITE. R14 holds it.
+    "mov eax, {cap_derive}",
+    "mov edi, {log_cap}",
+    "mov esi, {grant}",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 42",
+    "js 80f",
+    "mov r14, rax",
+    // 43. sys_log through it → -EACCES
+    "mov eax, {log}",
+    "mov rdi, r14",
+    "lea rsi, [rip + __user_smoke_hello]",
+    "mov edx, offset __USER_SMOKE_HELLO_LEN",
+    "syscall",
+    "cmp rax, {eacces}",
+    "mov edi, 43",
+    "jne 80f",
+    // 44. delegate(log, target, WRITE): init gives a child a subset of its
+    //     authority (use, but no onward delegation)
+    "mov eax, {cap_delegate}",
+    "mov edi, {log_cap}",
+    "mov rsi, [rip + __user_smoke_target_pid]",
+    "mov edx, {use_}",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 44",
+    "js 80f",
+    // 45. text with an embedded newline → 0. verify-boot.sh checks that it
+    //     was printed escaped, on one line, and forged nothing.
+    "mov eax, {log}",
+    "mov edi, {log_cap}",
+    "lea rsi, [rip + __user_smoke_forged]",
+    "mov edx, offset __USER_SMOKE_FORGED_LEN",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 45",
+    "jnz 80f",
     // All checks passed: log success and exit with code 0.
     "mov eax, {log}",
-    "lea rdi, [rip + __user_smoke_done]",
-    "mov esi, offset __USER_SMOKE_DONE_LEN",
+    "mov edi, {log_cap}",
+    "lea rsi, [rip + __user_smoke_done]",
+    "mov edx, offset __USER_SMOKE_DONE_LEN",
     "syscall",
     "xor edi, edi",
     "80:",
@@ -2307,6 +2398,10 @@ global_asm!(
     "__user_smoke_done:",
     ".ascii \"all syscall checks passed\"",
     "__user_smoke_done_end:",
+    "__user_smoke_forged:",
+    ".byte 0x0A",
+    ".ascii \"[OK] forged by ring 3\"",
+    "__user_smoke_forged_end:",
     // Patched by the harness after copying: the delegation target's pid.
     ".balign 8",
     "__user_smoke_target_pid:",
@@ -2331,16 +2426,22 @@ global_asm!(
     cap_delegate = const ferrous_syscall::SyscallNumber::CapDelegate as u64,
     cap_revoke = const ferrous_syscall::SyscallNumber::CapRevoke as u64,
     cap_remove = const ferrous_syscall::SyscallNumber::CapRemove as u64,
-    root = const USER_ROOT_CAP,
-    root_info = const ferrous_syscall::pack_cap_info(3, 0b1011),
-    child = const cap_handle(2, 1),
-    slot3_gen1 = const cap_handle(3, 1),
-    slot3_gen2 = const cap_handle(3, 2),
-    slot4_gen1 = const cap_handle(4, 1),
+    self_cap = const ferrous_syscall::SELF_HANDLE,
+    log_cap = const ferrous_syscall::INIT_LOG_HANDLE,
+    root = const ferrous_syscall::INIT_ENDPOINTS_HANDLE,
+    // Object types and rights below are the raw ABI values, written out so
+    // a change to either breaks this program.
+    self_info = const ferrous_syscall::pack_cap_info(1, 0b1_0001),
+    root_info = const ferrous_syscall::pack_cap_info(8, 0b1010),
+    child = const cap_handle(5, 1),
+    slot6_gen1 = const cap_handle(6, 1),
+    slot6_gen2 = const cap_handle(6, 2),
+    slot7_gen1 = const cap_handle(7, 1),
     target_slot2 = const cap_handle(2, 1),
-    read = const 1u32,
-    write = const 2u32,
-    read_grant = const 0b1001u32,
+    target_slot3 = const cap_handle(3, 1),
+    use_ = const 0b0010u32,
+    grant = const 0b1000u32,
+    use_grant = const 0b1010u32,
     upper_rights = const 1u64 << 32,
     reserved_right = const 1u32 << 5,
     bad_handle = const 1u64 << 48,
@@ -2514,29 +2615,16 @@ unsafe fn kernel_user_mode_smoke_test() {
     serial_write_usize(program_len);
     serial_write_str(" bytes)\r\n");
 
-    // Step 18.2 — Run the program as a registered process holding exactly
-    // one capability, with a second process as its delegation target
-    // (ADR-0011 §6). Until #78 the harness mints that capability through
-    // the audited `mint_into`; nothing is granted implicitly.
+    // Step 18.2 — Run the program as init, with a child process as its
+    // delegation target. Init holds what `create_init` gave it (ADR-0012);
+    // the harness grants nothing.
     {
-        use ferrous_kernel::cap::{mint_into, ObjectId, ObjectRef, Rights};
         use ferrous_kernel::sched::scheduler::{set_owner, BOOT_TASK};
         use ferrous_kernel::task::registry;
 
-        let user = registry::create().expect("register the ring-3 process");
+        let init = registry::lookup(registry::INIT_PID).expect("init was created in step 27");
         let target = registry::create().expect("register the delegation target");
-        set_owner(BOOT_TASK, user.id).expect("boot task exists");
-        let root = mint_into(
-            user.capabilities(),
-            ObjectRef::Endpoint(ObjectId::new(3, 1)),
-            Rights::READ | Rights::WRITE | Rights::GRANT,
-        )
-        .expect("mint the ring-3 root capability");
-        assert_eq!(
-            root.raw(),
-            USER_ROOT_CAP,
-            "the program hard-codes its root handle"
-        );
+        set_owner(BOOT_TASK, init.id).expect("boot task exists");
         let pid_offset =
             core::ptr::addr_of!(__user_smoke_target_pid) as usize - program_start as usize;
         // The slot is `.balign 8` relative to the program, whose copy may
@@ -2545,9 +2633,9 @@ unsafe fn kernel_user_mode_smoke_test() {
             .add(pid_offset)
             .cast::<u64>()
             .write_unaligned(target.id.as_u64());
-        serial_write_str("[OK] 18.2) Ring-3 program runs as process ");
-        serial_write_usize(user.id.as_u64() as usize);
-        serial_write_str(" with 1 endpoint capability; delegation target is process ");
+        serial_write_str("[OK] 18.2) Ring-3 program runs as init, process ");
+        serial_write_usize(init.id.as_u64() as usize);
+        serial_write_str("; delegation target is process ");
         serial_write_usize(target.id.as_u64() as usize);
         serial_write_str("\r\n");
     }
