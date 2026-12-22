@@ -161,6 +161,7 @@ Every milestone must advance these core goals:
 | ADR-0009 | [Timer Interrupts and Preemption (PIC + PIT)](adr/ADR-0009-timer-interrupts.md) | Accepted |
 | ADR-0010 | [Capability Derivation, Delegation and Revocation](adr/ADR-0010-capability-derivation-delegation-revocation.md) | Accepted |
 | ADR-0011 | [Capability System Calls and the Process Registry](adr/ADR-0011-capability-syscalls-and-process-registry.md) | Accepted |
+| ADR-0012 | [Initial Capability Space for Processes](adr/ADR-0012-initial-capability-space.md) | Proposed |
 
 ### Milestones
 
@@ -195,7 +196,7 @@ Every milestone must advance these core goals:
 | 2.3.1 Capability Data Structures | #76 | Complete (ADR-0005) | Critical |
 | 2.3.2 Capability Derivation and Delegation | #77 | Complete (ADR-0010) | Critical |
 | 2.3.3 Capability-Based Syscalls (grant, revoke, derive) | #79 | Complete (ADR-0011) | High |
-| 2.3.4 Initial Capability Space for Processes | #78 | Not Started | High |
+| 2.3.4 Initial Capability Space for Processes | #78 | Design proposed (ADR-0012) | High |
 
 **Dependencies:** 2.1.5 (syscall interface) must be complete.
 

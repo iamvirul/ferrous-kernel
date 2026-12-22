@@ -539,6 +539,9 @@ pub enum CapabilityError {
 
 ### Initial Process Capabilities
 
+> [ADR-0012](adr/ADR-0012-initial-capability-space.md) proposes the concrete init manifest (self, frame allocation, endpoint
+> creation, debug log) and replaces the list below once it is accepted.
+
 The init process (first user-space process) receives initial capabilities:
 
 - **Create Endpoint**: To create IPC endpoints
