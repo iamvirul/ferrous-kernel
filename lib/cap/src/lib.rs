@@ -16,6 +16,7 @@
 //! | [`CapHandle`] | User-space name for a slot: index + slot generation |
 //! | [`CapabilityTable`] | Fixed 256-slot per-process table; slot 0 is null |
 //! | [`DerivationTree`] / [`NodeId`] | Who was derived from whom; bounded revocation (ADR-0010) |
+//! | [`INIT_MANIFEST`] / [`SELF_RIGHTS`] | What a new process starts with (ADR-0012) |
 //! | [`CapError`] | Every way a capability operation can fail |
 //!
 //! # Unforgeability
@@ -33,6 +34,7 @@ extern crate std;
 mod capability;
 mod derivation;
 mod handle;
+mod manifest;
 mod object;
 mod rights;
 mod table;
@@ -40,6 +42,7 @@ mod table;
 pub use capability::Capability;
 pub use derivation::{DerivationTree, NodeId};
 pub use handle::CapHandle;
+pub use manifest::{Grant, INIT_MANIFEST, SELF_RIGHTS};
 pub use object::{ObjectId, ObjectRef, ObjectType};
 pub use rights::Rights;
 pub use table::{CapEntry, CapabilityTable, Slot, CAP_TABLE_SLOTS, RECEIVED_LIMIT};

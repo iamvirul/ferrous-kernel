@@ -64,6 +64,14 @@ pub enum ObjectRef {
         /// The IRQ line.
         line: u8,
     },
+    /// Authority to allocate physical frames and create address spaces.
+    /// Like the next two, a singleton authority (ADR-0012 §1): it always
+    /// exists, so access ends by revocation, never by destroying an object.
+    FrameAllocator,
+    /// Authority to create IPC endpoints.
+    EndpointFactory,
+    /// Authority to write to the kernel log (`sys_log`).
+    DebugLog,
 }
 
 impl ObjectRef {
@@ -76,6 +84,9 @@ impl ObjectRef {
             ObjectRef::MemoryRegion(_) => ObjectType::MemoryRegion,
             ObjectRef::IoPortRange { .. } => ObjectType::IoPortRange,
             ObjectRef::Irq { .. } => ObjectType::Irq,
+            ObjectRef::FrameAllocator => ObjectType::FrameAllocator,
+            ObjectRef::EndpointFactory => ObjectType::EndpointFactory,
+            ObjectRef::DebugLog => ObjectType::DebugLog,
         }
     }
 }
@@ -101,10 +112,17 @@ pub enum ObjectType {
     IoPortRange = 5,
     /// [`ObjectRef::Irq`].
     Irq = 6,
+    /// [`ObjectRef::FrameAllocator`].
+    FrameAllocator = 7,
+    /// [`ObjectRef::EndpointFactory`].
+    EndpointFactory = 8,
+    /// [`ObjectRef::DebugLog`].
+    DebugLog = 9,
 }
 
 impl ObjectType {
-    /// The rights that mean something for this type (ADR-0005 §2 table).
+    /// The rights that mean something for this type (ADR-0005 §2 table,
+    /// ADR-0012 §1).
     /// A capability never carries bits outside this mask.
     pub const fn valid_rights(self) -> Rights {
         match self {
@@ -119,6 +137,10 @@ impl ObjectType {
                 .union(Rights::WRITE)
                 .union(Rights::EXECUTE)
                 .union(Rights::GRANT),
+            // `WRITE` is "use the authority": allocate, create, or log.
+            ObjectType::FrameAllocator | ObjectType::EndpointFactory | ObjectType::DebugLog => {
+                Rights::WRITE.union(Rights::GRANT)
+            }
         }
     }
 
@@ -160,6 +182,15 @@ mod tests {
             ObjectType::IoPortRange
         );
         assert_eq!(ObjectRef::Irq { line: 4 }.object_type(), ObjectType::Irq);
+        assert_eq!(
+            ObjectRef::FrameAllocator.object_type(),
+            ObjectType::FrameAllocator
+        );
+        assert_eq!(
+            ObjectRef::EndpointFactory.object_type(),
+            ObjectType::EndpointFactory
+        );
+        assert_eq!(ObjectRef::DebugLog.object_type(), ObjectType::DebugLog);
         assert_ne!(ObjectRef::Task(ID), ObjectRef::Endpoint(ID));
     }
 
@@ -182,6 +213,13 @@ mod tests {
             ObjectType::IoPortRange.valid_rights(),
             R::READ | R::WRITE | R::GRANT
         );
+        for t in [
+            ObjectType::FrameAllocator,
+            ObjectType::EndpointFactory,
+            ObjectType::DebugLog,
+        ] {
+            assert_eq!(t.valid_rights(), R::WRITE | R::GRANT, "{t:?}");
+        }
     }
 
     #[test]
@@ -193,6 +231,9 @@ mod tests {
             ObjectType::MemoryRegion,
             ObjectType::IoPortRange,
             ObjectType::Irq,
+            ObjectType::FrameAllocator,
+            ObjectType::EndpointFactory,
+            ObjectType::DebugLog,
         ] {
             assert!(t.valid_rights().contains(Rights::GRANT), "{t:?}");
         }
@@ -203,5 +244,8 @@ mod tests {
         assert_eq!(ObjectType::Null.as_u8(), 0);
         assert_eq!(ObjectType::Process.as_u8(), 1);
         assert_eq!(ObjectType::Irq.as_u8(), 6);
+        assert_eq!(ObjectType::FrameAllocator.as_u8(), 7);
+        assert_eq!(ObjectType::EndpointFactory.as_u8(), 8);
+        assert_eq!(ObjectType::DebugLog.as_u8(), 9);
     }
 }
