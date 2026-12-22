@@ -186,8 +186,9 @@ pub fn create_init() -> Result<Arc<Process>, ProcessCreateError>;  // pid 1, sel
   written escaped (`\n`, `\u{1b}`). Otherwise a process holding only `DebugLog` could send
   `"\n[INFO ] ferrous_kernel: ..."` and forge a kernel line, or move the cursor of the
   terminal showing the log. Every line a process writes therefore starts with the `user:`
-  target. Escaping keeps the output bounded by `LOG_MAX_LEN`, and valid text is never
-  rejected for its content. The escaping is a pure function in `ferrous-syscall`.
+  target. Escaping can lengthen the text, by at most six times (a one-byte control character
+  becomes `\u{1b}`), so one call prints at most 6 × `LOG_MAX_LEN` = 3072 bytes. Nothing is
+  truncated, and valid text is never rejected for its content. The escaping is a pure function in `ferrous-syscall`.
 
 ### 7. What reaches untrusted processes
 
