@@ -11,7 +11,8 @@
 > - a message is a fixed 128 bytes with 48 inline bytes, not 256.
 >
 > Endpoints, channels and the message layout are implemented (Phase 2.4.1). Sending and
-> receiving are not yet (2.4.2).
+> receiving are not yet: [ADR-0013](adr/ADR-0013-synchronous-send-receive-call.md) proposes
+> their design (2.4.2).
 
 ---
 
