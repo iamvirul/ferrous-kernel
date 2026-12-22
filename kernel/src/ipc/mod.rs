@@ -1,9 +1,18 @@
-//! Kernel IPC layer (Phase 2.4.1, ADR-0006).
+//! Kernel IPC layer (ADR-0006, ADR-0013).
 //!
 //! The pure types live in `ferrous-ipc`. This module holds the system-wide
-//! endpoint table and turns the endpoints' decisions into capabilities and
-//! wake-ups. Sending and receiving arrive with Phase 2.4.2, and with them
-//! the per-task message slots of ADR-0006 §1.
+//! endpoint table and message slots, and turns their decisions into
+//! capabilities, blocks and wake-ups.
+//!
+//! # Waiting (ADR-0013 §1)
+//!
+//! An operation that may block opens an interrupt-disabled scope before it
+//! queues the task, and blocks with that same scope. Every task found on a
+//! queue has therefore already blocked, and waking it cannot fail. Whoever
+//! ends a wait records the outcome before the wake-up.
+//!
+//! The functions here take endpoint ids and check no authority; the syscall
+//! layer does that.
 //!
 //! # Lifetime of an endpoint
 //!
@@ -15,19 +24,22 @@
 //!
 //! # Lock order
 //!
-//! The endpoint lock is taken with no capability or registry lock held, and
+//! The IPC lock is taken with no capability or registry lock held, and
 //! released before the scheduler or a capability space is called.
 
+mod exchange_smoke;
 mod smoke;
 
+pub use exchange_smoke::{smoke_test as exchange_smoke_test, start_echo_server};
 pub use ferrous_ipc::{
-    Action, BufferRef, Channel, ChannelSide, Endpoint, EndpointError, EndpointState, Message,
-    WaitQueue,
+    BufferRef, Channel, ChannelSide, Endpoint, EndpointError, EndpointState, Message, MESSAGE_SIZE,
 };
 pub use smoke::smoke_test;
 
 use ferrous_cap::{ObjectTable, ObjectTableFull};
+use ferrous_ipc::{Exchange, Outcome};
 
+use crate::arch::x86_64::cpu::{disable_interrupts, InterruptGuard};
 use crate::cap::{mint_into, CapError, CapHandle, CapabilitySpace, ObjectId, ObjectRef, Rights};
 use crate::sched::scheduler::{self, MAX_TASKS};
 use crate::sync::IrqSpinLock;
@@ -45,8 +57,17 @@ const _: () = assert!(MAX_TASKS <= TaskSlot::MAX as usize);
 /// can never be full (ADR-0006 §1).
 type KernelEndpoint = Endpoint<TaskSlot, MAX_TASKS>;
 
-static ENDPOINTS: IrqSpinLock<ObjectTable<KernelEndpoint, MAX_ENDPOINTS>> =
-    IrqSpinLock::new(ObjectTable::new());
+/// Endpoints and message slots, under one lock because an exchange changes
+/// both.
+struct IpcState {
+    endpoints: ObjectTable<KernelEndpoint, MAX_ENDPOINTS>,
+    exchange: Exchange<MAX_TASKS>,
+}
+
+static IPC: IrqSpinLock<IpcState> = IrqSpinLock::new(IpcState {
+    endpoints: ObjectTable::new(),
+    exchange: Exchange::new(),
+});
 
 /// What the creator of an endpoint may do with it.
 const CREATOR_RIGHTS: Rights = Rights::READ
@@ -57,18 +78,167 @@ const CREATOR_RIGHTS: Rights = Rights::READ
 /// Errors from IPC operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IpcError {
-    /// The endpoint was closed.
+    /// The endpoint is closed, or no reply to a call will come.
     Closed,
+    /// There is no call to reply to.
+    NoCaller,
     /// [`MAX_ENDPOINTS`] exist already.
     TableFull,
     /// The capability to the endpoint could not be stored.
     Capability(CapError),
 }
 
+impl From<EndpointError> for IpcError {
+    fn from(error: EndpointError) -> Self {
+        match error {
+            EndpointError::Closed => IpcError::Closed,
+            // One entry per task, and a queued task is blocked (ADR-0006 §1).
+            EndpointError::AlreadyWaiting | EndpointError::Full => {
+                unreachable!("endpoint queue out of step with the scheduler: {error:?}")
+            }
+        }
+    }
+}
+
 impl From<ObjectTableFull> for IpcError {
     fn from(_: ObjectTableFull) -> Self {
         IpcError::TableFull
     }
+}
+
+/// Send `message` to endpoint `id`. Blocks until a receiver takes it.
+///
+/// # Errors
+///
+/// [`IpcError::Closed`] if the endpoint is or becomes closed.
+pub fn send(id: ObjectId, message: &Message) -> Result<(), IpcError> {
+    match send_and_wait(id, message, false)? {
+        None | Some(Outcome::Sent) => Ok(()),
+        Some(Outcome::Closed) => Err(IpcError::Closed),
+        Some(Outcome::Message(_)) => unreachable!("a plain send was answered"),
+    }
+}
+
+/// Send `message` to endpoint `id` and wait for the answer of the task that
+/// receives it.
+///
+/// # Errors
+///
+/// [`IpcError::Closed`] if the endpoint is or becomes closed, or if the
+/// receiver receives again or ends without answering.
+pub fn call(id: ObjectId, message: &Message) -> Result<Message, IpcError> {
+    match send_and_wait(id, message, true)? {
+        Some(Outcome::Message(reply)) => Ok(reply),
+        Some(Outcome::Closed) => Err(IpcError::Closed),
+        None | Some(Outcome::Sent) => unreachable!("a call ended without an answer"),
+    }
+}
+
+/// Send, and block if the exchange says so. `None` if it did not block.
+fn send_and_wait(
+    id: ObjectId,
+    message: &Message,
+    wants_reply: bool,
+) -> Result<Option<Outcome>, IpcError> {
+    let task = current_slot();
+    let scope = disable_interrupts();
+    let sent = {
+        let mut ipc = IPC.lock();
+        let IpcState {
+            endpoints,
+            exchange,
+        } = &mut *ipc;
+        let endpoint = endpoints.get_mut(id).map_err(|_| IpcError::Closed)?;
+        exchange
+            .send(endpoint, task, *message, wants_reply)
+            .map_err(IpcError::from)?
+    };
+    if let Some(receiver) = sent.wake {
+        wake(receiver);
+    }
+    Ok(sent.block.then(|| wait(task, scope)))
+}
+
+/// Take a message from endpoint `id`. Blocks until one arrives. If the
+/// running task still owes a reply, that caller gets [`IpcError::Closed`].
+///
+/// # Errors
+///
+/// [`IpcError::Closed`] if the endpoint is or becomes closed. If it already
+/// was, a reply that is owed stays owed.
+pub fn receive(id: ObjectId) -> Result<Message, IpcError> {
+    let task = current_slot();
+    let scope = disable_interrupts();
+    let received = {
+        let mut ipc = IPC.lock();
+        let IpcState {
+            endpoints,
+            exchange,
+        } = &mut *ipc;
+        let endpoint = endpoints.get_mut(id).map_err(|_| IpcError::Closed)?;
+        exchange.receive(endpoint, task).map_err(IpcError::from)?
+    };
+    for other in [received.wake_abandoned, received.wake_sender]
+        .into_iter()
+        .flatten()
+    {
+        wake(other);
+    }
+    if let Some(message) = received.message {
+        return Ok(message);
+    }
+    match wait(task, scope) {
+        Outcome::Message(message) => Ok(message),
+        Outcome::Closed => Err(IpcError::Closed),
+        Outcome::Sent => unreachable!("a receive ended as a send"),
+    }
+}
+
+/// Answer the call the running task received last. Never blocks.
+///
+/// # Errors
+///
+/// [`IpcError::NoCaller`] if it owes no answer.
+pub fn reply(message: &Message) -> Result<(), IpcError> {
+    let task = current_slot();
+    let caller = IPC
+        .lock()
+        .exchange
+        .reply(task, *message)
+        .map_err(|_| IpcError::NoCaller)?;
+    wake(caller);
+    Ok(())
+}
+
+/// The running task is about to end: let go of a caller it still owes. A
+/// running task is on no queue, so nothing else can name it.
+pub fn release_current() {
+    let task = current_slot();
+    let abandoned = IPC.lock().exchange.release(task);
+    if let Some(caller) = abandoned {
+        wake(caller);
+    }
+}
+
+/// Block the running task, which queued itself inside `scope`, and return
+/// how its wait ended.
+fn wait(task: TaskSlot, scope: InterruptGuard) -> Outcome {
+    scheduler::block_current_with(scope);
+    IPC.lock()
+        .exchange
+        .finish(task)
+        .expect("a task was woken before its IPC wait ended")
+}
+
+/// Wake a task whose wait has ended. It cannot fail: see the module docs.
+fn wake(task: TaskSlot) {
+    scheduler::wake(TaskId::new(task.into()))
+        .unwrap_or_else(|e| panic!("ipc: task {task} queued itself without blocking: {e:?}"));
+}
+
+fn current_slot() -> TaskSlot {
+    let task = scheduler::current_task().expect("IPC before scheduler init");
+    task.as_u64() as TaskSlot // < MAX_TASKS, asserted to fit above
 }
 
 /// Create an endpoint owned by `space`'s process, and give that process a
@@ -81,8 +251,9 @@ impl From<ObjectTableFull> for IpcError {
 ///
 /// [`IpcError::TableFull`] or [`IpcError::Capability`].
 pub fn create_endpoint(space: &CapabilitySpace) -> Result<CapHandle, IpcError> {
-    let id = ENDPOINTS
+    let id = IPC
         .lock()
+        .endpoints
         .insert(Endpoint::new(space.owner().as_u64()))?;
     match mint_into(space, ObjectRef::Endpoint(id), CREATOR_RIGHTS) {
         Ok(handle) => {
@@ -91,7 +262,7 @@ pub fn create_endpoint(space: &CapabilitySpace) -> Result<CapHandle, IpcError> {
         }
         Err(error) => {
             // Nobody else has seen `id`, so there is no one to wake.
-            let _ = ENDPOINTS.lock().remove(id);
+            let _ = IPC.lock().endpoints.remove(id);
             Err(IpcError::Capability(error))
         }
     }
@@ -105,7 +276,8 @@ pub fn create_endpoint(space: &CapabilitySpace) -> Result<CapHandle, IpcError> {
 ///
 /// [`IpcError::TableFull`].
 pub fn create_channel(owner: ProcessId) -> Result<Channel, IpcError> {
-    let mut table = ENDPOINTS.lock();
+    let mut ipc = IPC.lock();
+    let table = &mut ipc.endpoints;
     let first = table.insert(Endpoint::new(owner.as_u64()))?;
     let mut other = Endpoint::new(owner.as_u64());
     other.set_peer(first);
@@ -134,26 +306,27 @@ pub fn close(id: ObjectId) -> Result<usize, IpcError> {
     // Both halves go under one lock, so no task can block on the second
     // after the first is gone.
     let (waiters, peer_waiters) = {
-        let mut table = ENDPOINTS.lock();
-        let mut endpoint = table.remove(id).map_err(|_| IpcError::Closed)?;
-        let mut peer = endpoint.peer().and_then(|p| table.remove(p).ok());
-        (
-            endpoint.close().map_err(|_| IpcError::Closed)?,
-            peer.as_mut().and_then(|p| p.close().ok()),
-        )
+        let mut ipc = IPC.lock();
+        let IpcState {
+            endpoints,
+            exchange,
+        } = &mut *ipc;
+        let mut endpoint = endpoints.remove(id).map_err(|_| IpcError::Closed)?;
+        let mut peer = endpoint.peer().and_then(|p| endpoints.remove(p).ok());
+        let waiters = endpoint.close().map_err(|_| IpcError::Closed)?;
+        let peer_waiters = peer
+            .as_mut()
+            .and_then(|p| p.close().ok())
+            .unwrap_or_default();
+        for task in waiters.iter().chain(peer_waiters.iter()) {
+            exchange.endpoint_closed(task);
+        }
+        (waiters, peer_waiters)
     };
     let mut woken = 0;
-    for slot in waiters
-        .iter()
-        .chain(peer_waiters.iter().flat_map(WaitQueue::iter))
-    {
-        let task = TaskId::new(slot.into());
-        match scheduler::wake(task) {
-            Ok(()) => woken += 1,
-            // The task queued itself but has not blocked yet, so this wake
-            // is lost. Phase 2.4.2 must rule that out (ADR-0006 §7).
-            Err(error) => log::error!("ipc.close: {task:?} not woken: {error:?}"),
-        }
+    for task in waiters.iter().chain(peer_waiters.iter()) {
+        wake(task);
+        woken += 1;
     }
     log::debug!("ipc.close endpoint={} woken={woken}", id.index());
     Ok(woken)
@@ -166,8 +339,9 @@ pub fn close_owned_by(pid: ProcessId) -> usize {
     // `close` takes the lock itself, so look for the next one each time.
     // Every pass removes at least one endpoint, so this ends.
     loop {
-        let owned = ENDPOINTS
+        let owned = IPC
             .lock()
+            .endpoints
             .iter()
             .find(|(_, e)| e.owner() == pid.as_u64())
             .map(|(id, _)| id);
@@ -179,5 +353,5 @@ pub fn close_owned_by(pid: ProcessId) -> usize {
 
 /// Number of endpoints that exist, for monitoring.
 pub fn endpoint_count() -> usize {
-    ENDPOINTS.lock().len()
+    IPC.lock().endpoints.len()
 }

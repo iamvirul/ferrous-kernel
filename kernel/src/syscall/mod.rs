@@ -4,7 +4,8 @@
 //! to the kernel stack, and calls [`dispatch`]. Its return value is placed
 //! in the user's RAX. Numbers, errors, and pointer rules come from the
 //! shared `ferrous-syscall` ABI crate. Capability syscalls (4–8) live in
-//! [`cap`] (ADR-0011) and IPC syscalls (9–10) in [`ipc`] (ADR-0006).
+//! [`cap`] (ADR-0011) and IPC syscalls (9–14) in [`ipc`] (ADR-0006,
+//! ADR-0013).
 //!
 //! # Interim semantics (until the scheduler, Phase 2.2.2)
 //!
@@ -30,8 +31,9 @@ pub type RawArgs = [u64; 6];
 
 /// Decode `number`, run its handler, and encode the result for RAX.
 ///
-/// Unknown and reserved numbers return `-ENOSYS`. No path allocates, and
-/// every path finishes in time bounded by constants (see each handler).
+/// Unknown and reserved numbers return `-ENOSYS`. No path allocates. The
+/// IPC calls that wait for another process may block; every other path
+/// finishes in time bounded by constants (see each handler).
 ///
 /// # Safety
 ///
@@ -50,6 +52,10 @@ pub unsafe fn dispatch(number: u64, args: RawArgs) -> u64 {
         Ok(SyscallNumber::CapRemove) => cap::sys_cap_remove(args[0]),
         Ok(SyscallNumber::EndpointCreate) => ipc::sys_endpoint_create(args[0]),
         Ok(SyscallNumber::EndpointClose) => ipc::sys_endpoint_close(args[0]),
+        Ok(SyscallNumber::IpcSend) => ipc::sys_ipc_send(args[0], args[1]),
+        Ok(SyscallNumber::IpcReceive) => ipc::sys_ipc_receive(args[0], args[1]),
+        Ok(SyscallNumber::IpcCall) => ipc::sys_ipc_call(args[0], args[1], args[2]),
+        Ok(SyscallNumber::IpcReply) => ipc::sys_ipc_reply(args[0]),
         Err(error) => Err(error),
     };
     if let Err(error) = result {
@@ -70,6 +76,8 @@ fn exit_code_from_arg(raw: u64) -> i32 {
 /// recording the exit the CPU halts. Phase 2.2 replaces the halt with
 /// "mark the process Exiting and schedule the next task".
 fn sys_exit(code: i32) -> ! {
+    // A caller this task never answered must not wait for ever.
+    crate::ipc::release_current();
     log::info!(
         "sys_exit: process exited with code {code} ({} timer IRQs taken from ring 3)",
         crate::arch::x86_64::interrupts::user_mode_irqs()

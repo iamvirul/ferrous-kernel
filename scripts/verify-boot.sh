@@ -326,6 +326,16 @@ EXPECTED_STRINGS=(
     "[OK] 28.5) unregistering a process closes its endpoints and no others"
     "[OK] IPC endpoint smoke test complete"
 
+    # Phase 2.4.2 — send, receive, call and reply (ADR-0013)
+    "IPC exchange smoke test (Phase 2.4.2)"
+    "[OK] 29.1) send and receive meet in either order; senders are served in order"
+    "[OK] 29.2) call and reply, through a server that calls another"
+    "[OK] 29.3) a server that moves on or ends lets its caller go"
+    "[OK] 29.4) closing ends every queued wait, but not a call already received"
+    "[OK] 29.5) 3000 calls from 3 clients: every reply belongs to its call"
+    "[OK] 29.6) a preemption already pending cannot come between queueing and blocking"
+    "[OK] IPC exchange smoke test complete"
+
     # Phase 2.1.4 — Kernel / User Mode Transition
     "Kernel/user mode transition smoke test (Phase 2.1.4)"
     "[OK] 17.1) GDT + TSS loaded (DPL=3 segments active)"
@@ -333,12 +343,14 @@ EXPECTED_STRINGS=(
     "[OK] 17.3) User code + stack pages mapped"
 
     # Phase 2.1.5 — System call interface. The ring-3 program checks every
-    # syscall result itself and exits with code 0 only if all 52 checks
+    # syscall result itself and exits with code 0 only if all 66 checks
     # passed (a non-zero code names the failing check), so this line proves
     # the dispatcher, the error encoding, repeated SYSCALL/SYSRET, and
     # (checks 15-37, ADR-0011) the capability syscalls. It runs as init, so
     # checks 38-45 cover its initial capabilities and sys_log (ADR-0012), and
-    # checks 46-53 creating and closing an endpoint (ADR-0006).
+    # checks 46-53 creating and closing an endpoint (ADR-0006). In checks
+    # 54-67 it talks to a kernel task, so it is switched out and resumed in
+    # its own address space (ADR-0013).
     "System call interface smoke test (Phase 2.1.5)"
     "[OK] 18.1) Ring-3 syscall test program loaded"
     "sys_exit: process exited with code 0"

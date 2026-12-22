@@ -541,6 +541,9 @@ pub fn is_queued(id: TaskId) -> bool {
 /// If called by the idle task, or before [`init`].
 pub fn exit_current() -> ! {
     assert!(is_initialized(), "exit_current before scheduler init");
+    // Here rather than in each task, so no caller can be left waiting for a
+    // reply from a task that forgot.
+    crate::ipc::release_current();
     schedule(SwitchReason::Exit);
     unreachable!("scheduler: an exited task was resumed");
 }

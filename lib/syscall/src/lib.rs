@@ -80,6 +80,18 @@ pub enum SyscallNumber {
     EndpointCreate = 9,
     /// `sys_endpoint_close(handle) -> 0`: close it for everyone (ADR-0006).
     EndpointClose = 10,
+    /// `sys_ipc_send(endpoint, message) -> 0`: blocks until it is received
+    /// (ADR-0013).
+    IpcSend = 11,
+    /// `sys_ipc_receive(endpoint, buffer) -> 0`: blocks until a message
+    /// arrives (ADR-0013).
+    IpcReceive = 12,
+    /// `sys_ipc_call(endpoint, message, reply) -> 0`: sends, then blocks
+    /// until the answer arrives (ADR-0013).
+    IpcCall = 13,
+    /// `sys_ipc_reply(message) -> 0`: answers the call received last
+    /// (ADR-0013).
+    IpcReply = 14,
 }
 
 impl SyscallNumber {
@@ -104,6 +116,10 @@ impl TryFrom<u64> for SyscallNumber {
             8 => Ok(Self::CapRemove),
             9 => Ok(Self::EndpointCreate),
             10 => Ok(Self::EndpointClose),
+            11 => Ok(Self::IpcSend),
+            12 => Ok(Self::IpcReceive),
+            13 => Ok(Self::IpcCall),
+            14 => Ok(Self::IpcReply),
             _ => Err(SyscallError::NoSys),
         }
     }
@@ -117,7 +133,7 @@ impl TryFrom<u64> for SyscallNumber {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u64)]
 pub enum SyscallError {
-    /// `ESRCH`: no such process (or kernel object).
+    /// `ESRCH`: no such process (or kernel object), or no caller to answer.
     NoProcess = 3,
     /// `EBADF`: the handle does not name a live capability the caller holds.
     BadHandle = 9,
@@ -407,6 +423,10 @@ mod tests {
             SyscallNumber::try_from(10),
             Ok(SyscallNumber::EndpointClose)
         );
+        assert_eq!(SyscallNumber::try_from(11), Ok(SyscallNumber::IpcSend));
+        assert_eq!(SyscallNumber::try_from(12), Ok(SyscallNumber::IpcReceive));
+        assert_eq!(SyscallNumber::try_from(13), Ok(SyscallNumber::IpcCall));
+        assert_eq!(SyscallNumber::try_from(14), Ok(SyscallNumber::IpcReply));
     }
 
     #[test]
@@ -422,6 +442,10 @@ mod tests {
             SyscallNumber::CapRemove,
             SyscallNumber::EndpointCreate,
             SyscallNumber::EndpointClose,
+            SyscallNumber::IpcSend,
+            SyscallNumber::IpcReceive,
+            SyscallNumber::IpcCall,
+            SyscallNumber::IpcReply,
         ] {
             assert_eq!(SyscallNumber::try_from(nr.as_u64()), Ok(nr));
         }
@@ -434,7 +458,7 @@ mod tests {
 
     #[test]
     fn unknown_numbers_return_enosys() {
-        for raw in [11, 0xFFFF, u64::MAX] {
+        for raw in [15, 0xFFFF, u64::MAX] {
             assert_eq!(SyscallNumber::try_from(raw), Err(SyscallError::NoSys));
         }
     }

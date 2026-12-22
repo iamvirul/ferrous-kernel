@@ -455,19 +455,39 @@ pub unsafe fn load_page_table_root(pml4_phys: u64) {
 /// - `pml4_phys` must be the physical address of a valid PML4.
 /// - Identity mapping (VA == PA) must hold for all page-table frames.
 pub unsafe fn is_user_readable_in(pml4_phys: u64, virt: VirtualAddress) -> bool {
-    fn user_present(entry: PageTableEntry) -> bool {
-        entry.is_present() && entry.raw() & flags::USER_ACCESSIBLE != 0
-    }
+    every_level_has(pml4_phys, virt, flags::USER_ACCESSIBLE)
+}
+
+/// Returns `true` iff ring 3 may write `virt` under the page tables rooted
+/// at `pml4_phys`: like [`is_user_readable_in`], and `WRITABLE` at every
+/// level. The kernel must check this itself before writing for a user,
+/// because a CPL 0 write does not have to respect a read-only mapping.
+///
+/// # Safety
+///
+/// Same as [`is_user_readable_in`].
+pub unsafe fn is_user_writable_in(pml4_phys: u64, virt: VirtualAddress) -> bool {
+    every_level_has(pml4_phys, virt, flags::USER_ACCESSIBLE | flags::WRITABLE)
+}
+
+/// Walk `virt` and check that every level down to the leaf is present with
+/// all of `required` set.
+///
+/// # Safety
+///
+/// Same as [`is_user_readable_in`].
+unsafe fn every_level_has(pml4_phys: u64, virt: VirtualAddress, required: u64) -> bool {
+    let allows = |entry: PageTableEntry| entry.is_present() && entry.raw() & required == required;
 
     let pml4 = &*(pml4_phys as *const PageTable);
     let pml4e = *pml4.entry(virt.pml4_index());
-    if !user_present(pml4e) {
+    if !allows(pml4e) {
         return false;
     }
 
     let pdpt = &*(pml4e.phys_addr() as *const PageTable);
     let pdpte = *pdpt.entry(virt.pdpt_index());
-    if !user_present(pdpte) {
+    if !allows(pdpte) {
         return false;
     }
     if pdpte.is_huge() {
@@ -476,7 +496,7 @@ pub unsafe fn is_user_readable_in(pml4_phys: u64, virt: VirtualAddress) -> bool 
 
     let pd = &*(pdpte.phys_addr() as *const PageTable);
     let pde = *pd.entry(virt.pd_index());
-    if !user_present(pde) {
+    if !allows(pde) {
         return false;
     }
     if pde.is_huge() {
@@ -484,7 +504,7 @@ pub unsafe fn is_user_readable_in(pml4_phys: u64, virt: VirtualAddress) -> bool 
     }
 
     let pt = &*(pde.phys_addr() as *const PageTable);
-    user_present(*pt.entry(virt.pt_index()))
+    allows(*pt.entry(virt.pt_index()))
 }
 
 // ---------------------------------------------------------------------------

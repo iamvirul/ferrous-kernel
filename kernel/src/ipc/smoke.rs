@@ -21,13 +21,11 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use ferrous_syscall::{unpack_cap_info, SyscallError, INIT_ENDPOINTS_HANDLE, SELF_HANDLE};
 
 use super::{
-    close, create_channel, endpoint_count, Action, Channel, IpcError, KernelEndpoint, ENDPOINTS,
-    MAX_ENDPOINTS,
+    close, create_channel, endpoint_count, receive, send, Channel, IpcError, Message, MAX_ENDPOINTS,
 };
 use crate::cap::{mint_into, CapHandle, ObjectId, ObjectRef, ObjectType, Rights};
 use crate::sched::scheduler::{
-    block_current, current_task, exit_current, set_owner, spawn, task_state, yield_now,
-    KernelStack, BOOT_TASK,
+    exit_current, set_owner, spawn, task_state, yield_now, KernelStack, BOOT_TASK,
 };
 use crate::sync::IrqSpinLock;
 use crate::syscall::cap::{sys_cap_delegate, sys_cap_info};
@@ -176,27 +174,21 @@ fn closing_a_channel_wakes_both_sides() {
 }
 
 fn blocked_sender() -> ! {
-    block_on(|c| c.side_a().send, KernelEndpoint::send)
+    let id = channel().side_a().send;
+    assert_eq!(send(id, &Message::default()), Err(IpcError::Closed));
+    RESUMED.fetch_add(1, Ordering::AcqRel);
+    exit_current()
 }
 
 fn blocked_receiver() -> ! {
-    block_on(|c| c.side_a().receive, KernelEndpoint::receive)
-}
-
-/// Queue the running task on one half of [`CHANNEL`], block, and record
-/// that it ran again. The test waits until it has blocked, so the wake-up
-/// cannot come too early.
-fn block_on(
-    half: fn(&Channel) -> ObjectId,
-    queue: fn(&mut KernelEndpoint, u16) -> Result<Action<u16>, super::EndpointError>,
-) -> ! {
-    let id = half(CHANNEL.lock().as_ref().expect("channel is set"));
-    let task = current_task().expect("scheduler is running").as_u64() as u16;
-    let action = queue(ENDPOINTS.lock().get_mut(id).expect("still open"), task);
-    assert_eq!(action, Ok(Action::Block));
-    block_current();
+    let id = channel().side_a().receive;
+    assert_eq!(receive(id), Err(IpcError::Closed));
     RESUMED.fetch_add(1, Ordering::AcqRel);
     exit_current()
+}
+
+fn channel() -> Channel {
+    CHANNEL.lock().expect("the channel is set")
 }
 
 fn wait_for(tasks: &[TaskId], state: TaskState) {
