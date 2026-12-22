@@ -3,7 +3,7 @@
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
 
 use super::TaskId;
-use crate::cap::{CapabilitySpace, OutOfMemory};
+use crate::cap::{CapError, CapabilitySpace, ObjectId, OutOfMemory};
 
 /// Maximum number of tasks a single process may own simultaneously.
 ///
@@ -30,6 +30,15 @@ impl ProcessId {
     /// Return the underlying raw value.
     pub const fn as_u64(self) -> u64 {
         self.0
+    }
+
+    /// The [`ObjectId`] that names this process in a capability.
+    ///
+    /// Pids are never reused (ADR-0011 §3), so the whole 64-bit value
+    /// already names one incarnation: the low half goes in the index and
+    /// the high half in the generation (ADR-0012 §2).
+    pub const fn object_id(self) -> ObjectId {
+        ObjectId::new(self.0 as u32, (self.0 >> 32) as u32)
     }
 }
 
@@ -114,6 +123,16 @@ pub enum ProcessCreateError {
     OutOfMemory,
     /// The process registry is full (`registry::MAX_PROCESSES`).
     TableFull,
+    /// Init was already created; it is created once per boot (ADR-0012 §5).
+    InitExists,
+    /// An initial capability could not be granted.
+    Capability(CapError),
+}
+
+impl From<CapError> for ProcessCreateError {
+    fn from(error: CapError) -> Self {
+        ProcessCreateError::Capability(error)
+    }
 }
 
 impl From<OutOfMemory> for ProcessCreateError {
@@ -185,6 +204,9 @@ pub struct Process {
 impl Process {
     /// Construct a new `Process` in the `Active` state with no tasks and an
     /// empty capability space.
+    ///
+    /// The process is unregistered and holds nothing, not even itself. Use
+    /// `registry::create` for a process that can run (ADR-0012 §5).
     ///
     /// # Errors
     ///

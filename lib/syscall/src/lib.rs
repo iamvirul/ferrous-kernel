@@ -60,9 +60,10 @@ pub enum SyscallNumber {
     Exit = 1,
     /// `sys_yield() -> 0`: voluntarily give up the CPU.
     Yield = 2,
-    /// `sys_log(ptr: *const u8, len: u64) -> 0`: write UTF-8 text to the
-    /// kernel log. Arguments are validated in every build; output is
-    /// emitted only by debug kernels.
+    /// `sys_log(handle, ptr: *const u8, len: u64) -> 0`: write UTF-8 text to
+    /// the kernel log as one line. `handle` must name a debug-log capability
+    /// with `WRITE` (ADR-0012 §6). Arguments are validated in every build;
+    /// output is emitted only by debug kernels.
     Log = 3,
     /// `sys_cap_info(handle) -> (type << 32) | rights` (ADR-0011).
     CapInfo = 4,

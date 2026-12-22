@@ -41,7 +41,7 @@ pub unsafe fn dispatch(number: u64, args: RawArgs) -> u64 {
     let result = match SyscallNumber::try_from(number) {
         Ok(SyscallNumber::Exit) => sys_exit(exit_code_from_arg(args[0])),
         Ok(SyscallNumber::Yield) => sys_yield(),
-        Ok(SyscallNumber::Log) => sys_log(args[0], args[1]),
+        Ok(SyscallNumber::Log) => sys_log(args[0], args[1], args[2]),
         Ok(SyscallNumber::CapInfo) => cap::sys_cap_info(args[0]),
         Ok(SyscallNumber::CapDerive) => cap::sys_cap_derive(args[0], args[1]),
         Ok(SyscallNumber::CapDelegate) => cap::sys_cap_delegate(args[0], args[1], args[2]),
@@ -82,7 +82,12 @@ fn sys_yield() -> SyscallResult {
     Ok(0)
 }
 
-/// `sys_log(ptr, len)`: write UTF-8 text from user memory to the kernel log.
+/// `sys_log(handle, ptr, len)`: write UTF-8 text from user memory to the
+/// kernel log, as one line.
+///
+/// The caller needs a debug-log capability (ADR-0012 §6). It is checked
+/// first, so a caller without one learns nothing about its pointer. Control
+/// characters are printed escaped, so user text cannot forge a kernel line.
 ///
 /// Arguments are fully validated in every build, so behaviour (including
 /// every error) is identical in debug and release; only the log write is
@@ -92,7 +97,8 @@ fn sys_yield() -> SyscallResult {
 /// # Safety
 ///
 /// Same as [`dispatch`].
-unsafe fn sys_log(ptr: u64, len: u64) -> SyscallResult {
+unsafe fn sys_log(handle: u64, ptr: u64, len: u64) -> SyscallResult {
+    cap::authorize_log(handle)?;
     let src = validate_log_args(ptr, len)?;
     let mut buf = [0u8; LOG_MAX_LEN];
     user_memory::copy_from_user(&mut buf, src)?;
@@ -101,7 +107,7 @@ unsafe fn sys_log(ptr: u64, len: u64) -> SyscallResult {
     // An empty write is a valid no-op; it emits nothing.
     #[cfg(debug_assertions)]
     if !text.is_empty() {
-        log::info!(target: "user", "{text}");
+        log::info!(target: "user", "{}", ferrous_syscall::SingleLine(text));
     }
     #[cfg(not(debug_assertions))]
     let _ = text;

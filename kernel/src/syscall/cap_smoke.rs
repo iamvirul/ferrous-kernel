@@ -5,8 +5,8 @@
 //! the same handlers through real `syscall` instructions.
 //!
 //! Checks:
-//! - 26.1 registry: pids are monotonic from 1 and never reused; lookup and
-//!   unregister work.
+//! - 26.1 registry: pids are monotonic from 2 (1 is init's) and never
+//!   reused; lookup and unregister work.
 //! - 26.2 the caller comes from the scheduler: a kernel-owned task has no
 //!   process (`EBADF`), and `set_owner` makes the boot task act as a
 //!   registered process.
@@ -57,8 +57,8 @@ pub fn smoke_test() {
     let a = registry::create().expect("create process A");
     let b = registry::create().expect("create process B");
     assert!(
-        a.id.as_u64() >= 1 && b.id > a.id,
-        "pids are monotonic from 1"
+        a.id > registry::INIT_PID && b.id > a.id,
+        "pids are monotonic, after init's reserved pid"
     );
     assert!(registry::lookup(a.id).is_some_and(|p| p.id == a.id));
     let gone = registry::create().expect("create process C");
