@@ -1,6 +1,6 @@
 # ADR-0006: IPC Mechanism: Endpoints, Channels and Messages
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Date:** 2026-12-22  
 **Deciders:** iamvirul  
 **Tags:** phase-2, ipc, endpoints, capabilities, syscalls
@@ -379,19 +379,19 @@ pair when one is wanted.
 
 ## Implementation Plan
 
-- [ ] `ferrous-cap`: `ObjectTable` with generation, reuse, retirement and exhaustion tests;
+- [x] `ferrous-cap`: `ObjectTable` with generation, reuse, retirement and exhaustion tests;
   `CONTROL` for endpoints.
-- [ ] `ferrous-ipc`: `Message` with layout assertions and validation tests; `Endpoint` with
+- [x] `ferrous-ipc`: `Message` with layout assertions and validation tests; `Endpoint` with
   tests for every state and transition; `Channel`.
-- [ ] `ferrous-syscall`: the two numbers and `EPIPE`.
-- [ ] `kernel/src/ipc/`: state, `create_endpoint`, `create_channel`, `close`, and closing on
+- [x] `ferrous-syscall`: the two numbers and `EPIPE`.
+- [x] `kernel/src/ipc/`: state, `create_endpoint`, `create_channel`, `close`, and closing on
   unregister, with trace events.
-- [ ] Boot self-test (next free step): creation needs the factory; closing needs `CONTROL`; a
+- [x] Boot self-test (next free step): creation needs the factory; closing needs `CONTROL`; a
   stale capability gets `EPIPE` after its slot is reused; closing one half of a channel closes
   the other; a failed creation leaves no endpoint; unregistering the owner frees everything.
-- [ ] Ring-3 test program: create, delegate send-only, fail to close through it, close, and
+- [x] Ring-3 test program: create, delegate send-only, fail to close through it, close, and
   get `EPIPE` afterwards.
-- [ ] Docs: `IPC_ARCHITECTURE.md`, ADR-0007's number table, ARCHITECTURE, ROADMAP, CHANGELOG.
+- [x] Docs: `IPC_ARCHITECTURE.md`, ADR-0007's number table, ARCHITECTURE, ROADMAP, CHANGELOG.
 
 ---
 
@@ -429,6 +429,15 @@ pair when one is wanted.
 ## Status History
 
 - 2026-12-22: Created (Status: Proposed)
+- 2026-12-22: Accepted (PR #185). Phase 2.4.1 is implemented in:
+  - `ferrous-cap`: `ObjectTable`, and `CONTROL` for endpoints;
+  - `ferrous-ipc`: `Message`, `Endpoint` and `Channel`;
+  - `kernel/src/ipc/`: the endpoint table, creation, closing and owner cleanup;
+  - `kernel/src/syscall/ipc.rs`: `sys_endpoint_create` and `sys_endpoint_close`.
+
+  The per-task message slots (§1) are left to #81, the first code to use them.
+  Validated in QEMU in debug and release builds by boot checks 28.1–28.5, which wake two
+  tasks blocked on a channel, and by ring-3 checks 46–53. All 30 mutants tried are caught.
 
 ---
 
@@ -442,5 +451,5 @@ pair when one is wanted.
 ## Approval
 
 - **Proposed by:** iamvirul on 2026-12-22
-- **Accepted by:** —
+- **Accepted by:** iamvirul on 2026-12-22 (PR #185)
 - **Reviewed by:** —

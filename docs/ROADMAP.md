@@ -155,7 +155,7 @@ Every milestone must advance these core goals:
 | ADR-0003 | Process Model and Task Representation | Proposed |
 | ADR-0004 | [Scheduler Algorithm and Run Queue](adr/ADR-0004-scheduler-algorithm.md) | Accepted |
 | ADR-0005 | [Capability Data Structures](adr/ADR-0005-capability-data-structures.md) | Accepted |
-| ADR-0006 | [IPC Mechanism: Endpoints, Channels and Messages](adr/ADR-0006-ipc-mechanism.md) | Proposed |
+| ADR-0006 | [IPC Mechanism: Endpoints, Channels and Messages](adr/ADR-0006-ipc-mechanism.md) | Accepted |
 | ADR-0007 | [System Call ABI and Dispatch](adr/ADR-0007-system-call-abi-and-dispatch.md) | Accepted |
 | ADR-0008 | [Context Switch Mechanism](adr/ADR-0008-context-switch-mechanism.md) | Accepted |
 | ADR-0009 | [Timer Interrupts and Preemption (PIC + PIT)](adr/ADR-0009-timer-interrupts.md) | Accepted |
@@ -204,7 +204,7 @@ Every milestone must advance these core goals:
 
 | Task | Issue | Status | Priority |
 |------|-------|--------|----------|
-| 2.4.1 Endpoint and Channel Data Structures | #80 | Design proposed (ADR-0006) | Critical |
+| 2.4.1 Endpoint and Channel Data Structures | #80 | Complete (ADR-0006) | Critical |
 | 2.4.2 Synchronous Send/Receive | #81 | Not Started | Critical |
 | 2.4.3 Message Buffer Management | #82 | Not Started | High |
 | 2.4.4 IPC Capability Integration | #83 | Not Started | High |

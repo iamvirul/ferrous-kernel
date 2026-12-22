@@ -129,9 +129,9 @@ The privileged kernel core consists of six major subsystems:
 - Causality tracking for observability
 
 **Core Abstractions**:
-- `Endpoint` - Communication endpoint (like a socket)
-- `Message` - Typed message structure
-- `Channel` - Bidirectional communication channel
+- `Endpoint` — a FIFO of tasks blocked sending or receiving; senders block until a receiver takes the message, so it holds no messages. States Open, Waiting and Closed. The kernel keeps up to 128 in a generation-checked `ObjectTable` (`lib/ipc`, `kernel/src/ipc/`, Phase 2.4.1, ADR-0006)
+- `Message` — fixed 128-byte `repr(C)` ABI type: label, kernel-set badge, six words, four capability slots and one buffer reference (`lib/ipc`, ADR-0006)
+- `Channel` — two endpoints, one per direction, that close together (`lib/ipc`, ADR-0006)
 - `SharedMemory` - Capability-controlled shared memory regions
 
 **Message Passing Model**:
@@ -146,7 +146,7 @@ The privileged kernel core consists of six major subsystems:
 - Shared memory access controlled by capabilities
 
 **Related Documents**:
-- Detailed design: `docs/IPC_ARCHITECTURE.md` (Phase 0 deliverable)
+- Detailed design: `docs/IPC_ARCHITECTURE.md` (Phase 0 deliverable), superseded in part by [ADR-0006](adr/ADR-0006-ipc-mechanism.md)
 
 ---
 
@@ -265,7 +265,8 @@ Ferrous provides a capability-based system call interface:
 - `grant(capability, process)` - Transfer capability to process
 - `revoke(capability)` - Revoke capability
 - `derive(capability, restrictions)` - Create restricted capability
-- `create_endpoint()` - Create new IPC endpoint (requires capability)
+- `endpoint_create(factory)` - Create new IPC endpoint (requires `EndpointFactory`; implemented)
+- `endpoint_close(endpoint)` - Close an endpoint for everyone (requires `CONTROL`; implemented)
 - `create_resource_group(caps)` - Create resource group (requires capability)
 - `yield()` - Voluntary context switch
 - `exit(status)` - Terminate process
