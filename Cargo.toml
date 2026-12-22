@@ -17,6 +17,7 @@ members = [
     "lib/syscall",
     "lib/sched",
     "lib/cap",
+    "lib/ipc",
 ]
 resolver = "2"
 

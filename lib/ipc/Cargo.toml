@@ -1,0 +1,20 @@
+[package]
+name = "ferrous-ipc"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "IPC data structures for Ferrous (ADR-0006), host-testable"
+
+[lib]
+name = "ferrous_ipc"
+
+[dependencies]
+ferrous-cap = { path = "../cap" }
+ferrous-sched = { path = "../sched" }
+
+[lints.rust]
+# Pure data structures: no unsafe code, ever.
+unsafe_code = "forbid"
+warnings = "warn"

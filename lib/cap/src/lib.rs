@@ -12,6 +12,7 @@
 //! |------|---------|
 //! | [`Capability`] | Kernel-only value: typed object reference + rights |
 //! | [`ObjectRef`] / [`ObjectId`] / [`ObjectType`] | What a capability names |
+//! | [`ObjectTable`] | Generation-checked storage for one kind of object (ADR-0006) |
 //! | [`Rights`] | Fixed rights bits with per-type validity masks |
 //! | [`CapHandle`] | User-space name for a slot: index + slot generation |
 //! | [`CapabilityTable`] | Fixed 256-slot per-process table; slot 0 is null |
@@ -36,6 +37,7 @@ mod derivation;
 mod handle;
 mod manifest;
 mod object;
+mod object_table;
 mod rights;
 mod table;
 
@@ -44,6 +46,7 @@ pub use derivation::{DerivationTree, NodeId};
 pub use handle::CapHandle;
 pub use manifest::{Grant, INIT_MANIFEST, SELF_RIGHTS};
 pub use object::{ObjectId, ObjectRef, ObjectType};
+pub use object_table::{ObjectTable, ObjectTableFull};
 pub use rights::Rights;
 pub use table::{CapEntry, CapabilityTable, Slot, CAP_TABLE_SLOTS, RECEIVED_LIMIT};
 

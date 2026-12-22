@@ -25,7 +25,8 @@ impl Rights {
     pub const EXECUTE: Rights = Rights(1 << 2);
     /// Bit 3: may delegate this capability to another table (all types).
     pub const GRANT: Rights = Rights(1 << 3);
-    /// Bit 4: kill / suspend / set priority (process/task), ack / mask (IRQ).
+    /// Bit 4: kill / suspend / set priority (process/task), close
+    /// (endpoint), ack / mask (IRQ).
     pub const CONTROL: Rights = Rights(1 << 4);
     /// Every defined bit.
     pub const ALL: Rights =
