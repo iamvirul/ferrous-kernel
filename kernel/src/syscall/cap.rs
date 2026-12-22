@@ -38,7 +38,7 @@ pub fn errno(error: CapError) -> SyscallError {
     }
 }
 
-fn handle_arg(raw: u64) -> Result<CapHandle, SyscallError> {
+pub(super) fn handle_arg(raw: u64) -> Result<CapHandle, SyscallError> {
     CapHandle::from_raw(raw).map_err(errno)
 }
 
@@ -48,7 +48,7 @@ fn rights_arg(raw: u64) -> Result<Rights, SyscallError> {
     Rights::from_bits(decode_rights_arg(raw)?).map_err(errno)
 }
 
-fn caller() -> Result<alloc::sync::Arc<crate::task::Process>, SyscallError> {
+pub(super) fn caller() -> Result<alloc::sync::Arc<crate::task::Process>, SyscallError> {
     registry::current().ok_or(SyscallError::BadHandle)
 }
 

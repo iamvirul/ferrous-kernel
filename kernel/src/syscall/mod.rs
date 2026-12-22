@@ -4,7 +4,7 @@
 //! to the kernel stack, and calls [`dispatch`]. Its return value is placed
 //! in the user's RAX. Numbers, errors, and pointer rules come from the
 //! shared `ferrous-syscall` ABI crate. Capability syscalls (4–8) live in
-//! [`cap`] (ADR-0011).
+//! [`cap`] (ADR-0011) and IPC syscalls (9–10) in [`ipc`] (ADR-0006).
 //!
 //! # Interim semantics (until the scheduler, Phase 2.2.2)
 //!
@@ -15,6 +15,7 @@
 
 pub mod cap;
 mod cap_smoke;
+pub mod ipc;
 pub use cap_smoke::smoke_test as cap_smoke_test;
 pub mod user_memory;
 
@@ -47,6 +48,8 @@ pub unsafe fn dispatch(number: u64, args: RawArgs) -> u64 {
         Ok(SyscallNumber::CapDelegate) => cap::sys_cap_delegate(args[0], args[1], args[2]),
         Ok(SyscallNumber::CapRevoke) => cap::sys_cap_revoke(args[0]),
         Ok(SyscallNumber::CapRemove) => cap::sys_cap_remove(args[0]),
+        Ok(SyscallNumber::EndpointCreate) => ipc::sys_endpoint_create(args[0]),
+        Ok(SyscallNumber::EndpointClose) => ipc::sys_endpoint_close(args[0]),
         Err(error) => Err(error),
     };
     if let Err(error) = result {
