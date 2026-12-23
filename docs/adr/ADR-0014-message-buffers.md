@@ -58,9 +58,12 @@ A buffer is a kernel object in its own `ObjectTable`, with one of two states:
 | `Owned(pid)` | in that process only | the owner, through a `MemoryRegion` capability |
 | `InTransit` | nowhere | nobody; the kernel holds it until the message is received |
 
-- **Holding a capability is not enough:** every operation also requires that the caller *is* the
-  owner. After a move, the sender's remaining capabilities name a buffer that is no longer its
-  own, and fail with `EBADF`.
+- **A buffer that is received gets a new identity.** Its slot, and so its address, stays the same,
+  but its generation is bumped, and the receiver's capability is the only one that names it. Every
+  capability from before the move is dead (`EBADF`), including others the sender had derived. This
+  also covers a move between two tasks of *one* process, where the owner does not change and a
+  leftover `WRITE` handle could otherwise send the received buffer on.
+- While a buffer is `InTransit`, every operation on it fails, whatever capability is used.
 - The creator receives `READ | WRITE`, and a receiver receives `READ`. **Neither gets `GRANT`,**
   so a buffer can leave a process only inside a message. A delegated handle to memory that is
   mapped elsewhere would mean nothing.
@@ -86,8 +89,10 @@ The sender chooses, in a byte of the message that had to be zero until now (offs
   release, not the unmapping.
 - **A move transfers the whole buffer,** not only `offset..offset + len`. The range tells the
   receiver where to look. Anything else the sender wrote in it is visible too.
-- Any other mode, a mode without a buffer, an empty range, a range outside the buffer, or a copy of
-  a page or more is `EINVAL`.
+- A message without a buffer has mode `0` and an all-zero `buffer`, exactly as today, so existing
+  messages stay valid.
+- `EINVAL`: any other mode; mode `1` without a buffer; and, with a buffer, an empty range, a range
+  outside the buffer, or a copy of a page or more.
 
 ### 3. Where a buffer is mapped
 
@@ -126,18 +131,27 @@ through that.
 3. The exchange runs as in ADR-0013. The buffer is already out of the sender's reach, so another
    task of the same process cannot change it while the sender waits.
 4. **If the message is not received** because the endpoint closed, a moved buffer is mapped back
-   and is the sender's again; a copy is freed. If it is received, the sender's handle is removed.
-5. **The receiver takes the buffer as itself:** the kernel maps it read-only, stores a new `READ`
-   capability and writes its handle into the message.
+   and is the sender's again; a copy is freed. If it is received, a *moved* buffer's handle is
+   removed from the sender's table. After a *copy*, the sender keeps its handle and its buffer.
+5. **The receiver takes the buffer as itself.** The kernel first checks the receiver's message
+   pointer once more. Then it gives the buffer its new identity, maps it read-only, stores a new
+   `READ` capability and writes the handle into the message. `len` is unchanged. `offset` is
+   unchanged for a move and 0 for a copy, where the bytes now start.
 
 **A receiver must ask for buffers.** `sys_ipc_receive` and `sys_ipc_call` take a new last argument,
 `flags`, with bit 0 = accept a buffer. Without it, an arriving buffer is freed and the message
 shows none. Otherwise any client could fill up a server that never looks at buffers and so never
 releases them.
 
-**If step 5 fails,** because the receiver's capability table or memory is full, the buffer is
-freed, the message is lost and the receiver gets the error. The sender was told that its message
-was received, as with the late `EFAULT` of ADR-0013 §4.
+**If step 5 fails,** because the message pointer is no longer writable, or the receiver's capability
+table or memory is full, the buffer is freed, the message is lost and the receiver gets the error.
+The sender was told that its message was received, as with the late `EFAULT` of ADR-0013 §4.
+
+- The pointer is checked *before* the buffer is installed, and nothing can change in between. So a
+  receiver never ends up holding a buffer whose handle it was not told.
+- **If the message was a call, the receiver still owes the reply,** under the existing rule of
+  ADR-0013 §3: the caller is answered if the receiver replies, and gets `EPIPE` when the receiver
+  next receives or exits.
 
 Calls and replies carry buffers the same way, in both directions.
 
@@ -155,16 +169,19 @@ Calls and replies carry buffers the same way, in both directions.
   (64 KiB, one constant), rounded up to whole pages.
 - `sys_buffer_release` unmaps the buffer and frees its memory. The owner needs only `READ`, because
   a receiver must be able to release what it was sent.
-- A copy allocates memory without naming the `FrameAllocator`. It needs `WRITE` on a buffer, which
-  only a process that could create one has.
+- **A copy allocates memory, so it needs live authority to allocate.** A message has no room to name
+  a `FrameAllocator`, so each buffer remembers the capability it was created with. Once that has been
+  revoked or removed, copying from the buffer is `EACCES`. The buffer itself can still be used and
+  moved.
 - Unknown `flags` bits are `EINVAL`.
 
 | Condition | errno |
 |-----------|-------|
 | not a live capability, or the buffer is no longer the caller's | `EBADF` |
-| wrong type or missing right | `EACCES` |
+| wrong type or missing right; a copy without live authority to allocate | `EACCES` |
 | bad length, range, mode or flags | `EINVAL` |
 | no memory | `ENOMEM` (12), new |
+| the caller's capability table is full | `EMFILE` |
 | all 64 buffers exist | `ENFILE` |
 
 ### 6. Lifetime
@@ -294,6 +311,8 @@ without changing what the sender sees.
 
 ### Implementation Notes
 
+- `ferrous-cap`: `ObjectTable::renew(id)` bumps an object's generation in place. A generation that
+  would wrap cannot be renewed, and the transfer fails as in step 5.
 - `ferrous-ipc`: `BufferMode`, the window arithmetic, range checks and the ownership states, all
   pure.
 - `kernel/src/ipc/buffer.rs`: the table, and create, release, detach, reattach and accept.
@@ -313,8 +332,9 @@ without changing what the sender sees.
 **Security Implications:**
 - A process cannot read memory from before the buffer was created, change a buffer after sending
   it, or write to one it received.
-- It cannot use a stale handle to reach a buffer that now belongs to someone else, because every
-  use checks the owner as well as the generation.
+- It cannot use an old handle to reach a buffer that has moved on, because receiving a buffer changes
+  its generation. The kernel also checks that the caller is the owner. The two should never disagree,
+  because neither side can delegate a buffer.
 - `unmap_region` leaving stale TLB entries is an existing defect. Nothing unmaps memory of a running
   process yet, and buffers will be the first to, so it is fixed here.
 
@@ -344,13 +364,18 @@ and call).
 - [ ] Address space: window mapping, the reserved range, TLB flushes, table cleanup in `destroy`.
 - [ ] `kernel::ipc::buffer`, and its use in send, receive, call, reply and process teardown.
 - [ ] Syscalls 15–17, `flags` on 12 and 13, and `ENOMEM`.
+- [ ] Update the ring-3 program's existing receives and calls to pass `flags = 0`. Several leave an
+  old value in that register today, which would now be `EINVAL`.
 - [ ] Boot self-test (next free step), between tasks with their own address spaces:
   - 64 KiB moved: same bytes, same address, read-only, and gone from the sender;
-  - a small copy, after which the sender still writes to its own;
+  - a small copy from a non-zero offset, after which the sender still writes to its own;
+  - a derived handle that is dead after a move, also between two tasks of one process;
+  - a copy that is refused once the `FrameAllocator` is revoked;
   - a new buffer is zeroed even when it reuses a dirty frame;
   - guard pages on both sides are unmapped;
   - a closed endpoint gives the buffer back;
-  - an unaccepted buffer, a full receiver and an exiting owner leak no frame.
+  - an unaccepted buffer, a full receiver, a message pointer that has become invalid and an exiting
+    owner leak no frame.
 - [ ] Ring-3 test program: create, fill, call with a buffer, lose access to it, and release the one in
   the reply.
 - [ ] Docs: `IPC_ARCHITECTURE.md`, the init manifest, ADR-0005, 0006, 0007 and 0013, ROADMAP,
@@ -382,7 +407,7 @@ and call).
 ## Notes
 
 - **A message or reply struct inside a buffer that is being moved** is no longer there when the reply
-  arrives. That is the `EFAULT` of ADR-0013 §4, and the program's own mistake.
+  arrives. The program gets `EFAULT`, and a buffer in that reply is freed (§4).
 - **Out of scope:** forwarding, sharing, several buffers per message, and buffers above 64 KiB.
 
 ---
