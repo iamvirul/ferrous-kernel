@@ -30,7 +30,7 @@
 mod exchange_smoke;
 mod smoke;
 
-pub use exchange_smoke::{smoke_test as exchange_smoke_test, start_echo_server};
+pub use exchange_smoke::{smoke_test as exchange_smoke_test, start_echo_server, UNANSWERED_CALL};
 pub use ferrous_ipc::{
     BufferRef, Channel, ChannelSide, Endpoint, EndpointError, EndpointState, Message, MESSAGE_SIZE,
 };

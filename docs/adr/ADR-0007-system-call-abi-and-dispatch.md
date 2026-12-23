@@ -85,6 +85,9 @@ Linux-compatible values: `EFAULT = 14`, `EINVAL = 22`, `ENOSYS = 38`. Values in
 
 ### Placeholder semantics until Phase 2.2
 
+*(Both have since been replaced: `sys_yield` calls the scheduler (ADR-0004), and `sys_exit` ends
+the process and runs the next task (ADR-0013).)*
+
 - `sys_yield` returns `0` immediately: there is no other runnable task.
 - `sys_exit` logs the exit code and halts the CPU. With one task and no scheduler,
   "terminate the caller" is the same as "nothing left to run". It never returns to user

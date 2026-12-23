@@ -343,17 +343,19 @@ EXPECTED_STRINGS=(
     "[OK] 17.3) User code + stack pages mapped"
 
     # Phase 2.1.5 — System call interface. The ring-3 program checks every
-    # syscall result itself and exits with code 0 only if all 66 checks
+    # syscall result itself and exits with code 0 only if all 69 checks
     # passed (a non-zero code names the failing check), so this line proves
     # the dispatcher, the error encoding, repeated SYSCALL/SYSRET, and
     # (checks 15-37, ADR-0011) the capability syscalls. It runs as init, so
     # checks 38-45 cover its initial capabilities and sys_log (ADR-0012), and
     # checks 46-53 creating and closing an endpoint (ADR-0006). In checks
-    # 54-67 it talks to a kernel task, so it is switched out and resumed in
+    # 54-70 it talks to a kernel task, so it is switched out and resumed in
     # its own address space (ADR-0013).
     "System call interface smoke test (Phase 2.1.5)"
     "[OK] 18.1) Ring-3 syscall test program loaded"
     "sys_exit: process exited with code 0"
+    # Logged after sys_exit by the task whose call the program left unanswered.
+    "[OK] 18.3) sys_exit releases an unanswered caller and closes its endpoints"
 )
 
 # Extended regular expressions that must match (for values that vary).

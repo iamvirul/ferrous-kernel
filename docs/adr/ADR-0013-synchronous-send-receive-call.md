@@ -399,11 +399,15 @@ added beside the implicit right.
   - `kernel/src/syscall/`: numbers 11–14 and `copy_to_user`.
 
   *As built,* §6's `release_task` is `ipc::release_current`. `exit_current` calls it, so no
-  kernel task can forget to, and so does `sys_exit`. It takes nothing off a queue, because a
-  task that is running to its end cannot be on one.
+  kernel task can forget to, and `sys_exit` now ends in `exit_current` as well. It takes nothing
+  off a queue, because a task that is running to its end cannot be on one.
+
+  `sys_exit` used to halt the CPU, so a released caller could not have run. It now unregisters
+  the process, which closes its endpoints, ends its task and lets the scheduler go on.
+  Reporting the exit to a parent and reaping the task remain #85.
 
   Validated in QEMU in debug and release builds by boot checks 29.1–29.6 and ring-3 checks
-  54–67. All 31 mutants tried are caught. One that reopens the window of §1 survived 3000
+  54–70, the last of which exits while owing a reply (18.3). All 34 mutants tried are caught. One that reopens the window of §1 survived 3000
   calls; check 29.6 was added to force the timing, and catches it on every boot.
 
 ---

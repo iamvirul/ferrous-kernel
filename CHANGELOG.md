@@ -543,13 +543,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   interrupt-disabled scope, so its wake-up cannot be lost in between.
 - `scheduler::adopt_address_space` changes CR3 and the task's recorded
   page-table root together, and `switch_to` asserts that they agree.
+- `sys_exit` ends the process instead of halting the CPU: it unregisters
+  the process, which closes its endpoints, lets go of a caller it never
+  answered, and lets the scheduler run the next task.
 - `copy_to_user`: requires every page to be present, user-accessible and
   writable at every level.
 - Boot smoke test 29.1–29.6: both orders of arrival; nested calls;
-  abandoned calls; closing in every state; 3000 concurrent calls; and a
-  pending preemption forced between queueing and blocking. Ring-3 checks
-  54–67 exchange messages with a kernel task.
-- 31 mutants, all caught. One that brought back the lost wake-up survived
+  abandoned calls; closing in every state; 3000 calls from three clients;
+  and a pending preemption forced between queueing and blocking. Ring-3
+  checks 54–70 exchange messages with a kernel task, and the program then
+  exits while owing it a reply (18.3).
+- 34 mutants, all caught. One that brought back the lost wake-up survived
   3000 calls, which is why 29.6 forces the timing.
 
 #### Documentation and Tooling

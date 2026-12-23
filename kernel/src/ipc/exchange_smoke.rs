@@ -35,7 +35,10 @@ use crate::sched::scheduler::{
     TIME_SLICE_TICKS,
 };
 use crate::sync::IrqSpinLock;
-use crate::task::{TaskId, TaskState};
+use crate::task::{registry, TaskId, TaskState};
+
+/// Label of the call that the ring-3 program receives and never answers.
+pub const UNANSWERED_CALL: u64 = 0x51;
 
 const CLIENTS: u64 = 3;
 const CALLS_PER_CLIENT: u64 = 1000;
@@ -223,12 +226,18 @@ fn unlucky_receiver() -> ! {
     let me = current_slot();
     let ticks = || cpu_ticks(TaskId::new(me.into())).expect("the running task");
     let last_tick = u64::from(TIME_SLICE_TICKS) - 1;
-    let mut spins_per_slice = 0_u64;
-    while ticks() < last_tick {
-        spins_per_slice += 1;
-    }
-
-    let scope = disable_interrupts();
+    let (scope, spins_per_slice) = loop {
+        let mut spins = 0_u64;
+        while ticks() % u64::from(TIME_SLICE_TICKS) != last_tick {
+            spins += 1;
+        }
+        let scope = disable_interrupts();
+        // If the last tick came just before the scope, the slice has been
+        // renewed and the setup is spoiled: go round again.
+        if ticks() % u64::from(TIME_SLICE_TICKS) == last_tick {
+            break (scope, spins);
+        }
+    };
     let received = {
         let mut ipc = IPC.lock();
         let IpcState {
@@ -340,7 +349,8 @@ fn client() -> ! {
 /// Start a kernel task that serves an endpoint owned by `space`'s process,
 /// and return that process's handle to it. It answers each call with the
 /// label plus one, the first word doubled, and in the second word how many
-/// messages it has received. It ends when the endpoint closes.
+/// messages it has received. A plain send makes it call that process back
+/// once (see [`call_exiting_process`]). It ends when the endpoint closes.
 ///
 /// # Panics
 ///
@@ -360,14 +370,28 @@ fn echo() -> ! {
     let mut received = 0;
     while let Ok(mut request) = receive(endpoint(0)) {
         received += 1;
-        request.label += 1;
+        // Wrapping: ring 3 chooses these values.
+        request.label = request.label.wrapping_add(1);
         request.word_count = 2;
-        request.words[0] *= 2;
+        request.words[0] = request.words[0].wrapping_mul(2);
         request.words[1] = received;
-        // A plain send has no one to answer.
-        let _ = reply(&request);
+        if reply(&request) == Err(IpcError::NoCaller) {
+            // A plain send tells the server to turn round and call back.
+            call_exiting_process();
+        }
     }
     exit_current()
+}
+
+/// Call the ring-3 program, which receives the call, closes this endpoint,
+/// and exits without answering. Runs after `sys_exit`, so it also checks
+/// that the scheduler goes on and that the process was cleaned up.
+fn call_exiting_process() {
+    let outcome = call(endpoint(0), &message(UNANSWERED_CALL));
+    assert_eq!(outcome, Err(IpcError::Closed), "nobody is left to answer");
+    assert!(registry::lookup(registry::INIT_PID).is_none());
+    assert_eq!(endpoint_count(), 0, "it left one open");
+    log::info!("[OK] 18.3) sys_exit releases an unanswered caller and closes its endpoints");
 }
 
 // ---------------------------------------------------------------------------

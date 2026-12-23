@@ -1912,7 +1912,8 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
             //      SYSCALL/SYSRET, checking each RAX result in ring 3.
             //   9. It calls sys_exit(0) only if every check passed (otherwise
             //      sys_exit(N) names the failing check). The kernel logs the
-            //      code and halts; control never returns to the boot path.
+            //      code, ends the process and runs the remaining tasks;
+            //      control never returns to the boot path.
             //
             // Expected serial output:
             //   "Kernel/user mode transition smoke test (Phase 2.1.4)"
@@ -2345,6 +2346,13 @@ global_asm!(
     "or rax, rbx",
     "mov edi, 53",
     "jnz 80f",
+    // 68. one more endpoint, left open for sys_exit to close
+    "mov eax, {endpoint_create}",
+    "mov rdi, {root}",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 68",
+    "js 80f",
     // 33. revoke(root) → 4: root, both remaining children, and the
     //     target's copy of the root
     "mov eax, {cap_revoke}",
@@ -2594,7 +2602,25 @@ global_asm!(
     "jne 80f",
     "cmp qword ptr [rsp + 168], 2",
     "jne 80f",
-    // 63. a plain ipc_send → 0
+    // 69. the largest values: the server's arithmetic wraps → 0, 0, third
+    "mov qword ptr [rsp], -1",
+    "mov qword ptr [rsp + 32], -1",
+    "shl qword ptr [rsp + 32], 63",
+    "mov eax, {ipc_call}",
+    "mov edi, {echo}",
+    "mov rsi, rsp",
+    "lea rdx, [rsp + 128]",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 69",
+    "jnz 80f",
+    "cmp qword ptr [rsp + 128], 0",
+    "jne 80f",
+    "cmp qword ptr [rsp + 160], 0",
+    "jne 80f",
+    "cmp qword ptr [rsp + 168], 3",
+    "jne 80f",
+    // 63. a plain ipc_send → 0. The server then calls this program.
     "mov eax, {ipc_send}",
     "mov edi, {echo}",
     "mov rsi, rsp",
@@ -2602,7 +2628,17 @@ global_asm!(
     "test rax, rax",
     "mov edi, 63",
     "jnz 80f",
-    // 64. close the endpoint, which ends the server → 0
+    // 70. ipc_receive: take that call, and never answer it
+    "mov eax, {ipc_receive}",
+    "mov edi, {echo}",
+    "mov rsi, rsp",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 70",
+    "jnz 80f",
+    "cmp qword ptr [rsp], {unanswered}",
+    "jne 80f",
+    // 64. close the endpoint → 0. The received call stays open.
     "mov eax, {endpoint_close}",
     "mov edi, {echo}",
     "syscall",
@@ -2618,7 +2654,8 @@ global_asm!(
     "mov edi, 65",
     "jne 80f",
     "add rsp, 256",
-    // All checks passed: log success and exit with code 0.
+    // All checks passed: log success and exit with code 0, still owing the
+    // server an answer. The server then reports whether it was released.
     "mov eax, {log}",
     "mov edi, {log_cap}",
     "lea rsi, [rip + __user_smoke_done]",
@@ -2672,6 +2709,7 @@ global_asm!(
     ipc_receive = const ferrous_syscall::SyscallNumber::IpcReceive as u64,
     ipc_call = const ferrous_syscall::SyscallNumber::IpcCall as u64,
     ipc_reply = const ferrous_syscall::SyscallNumber::IpcReply as u64,
+    unanswered = const ferrous_kernel::ipc::UNANSWERED_CALL,
     self_cap = const ferrous_syscall::SELF_HANDLE,
     log_cap = const ferrous_syscall::INIT_LOG_HANDLE,
     root = const ferrous_syscall::INIT_ENDPOINTS_HANDLE,
@@ -2918,8 +2956,8 @@ unsafe fn kernel_user_mode_smoke_test() {
     x86_64::syscall::jump_to_user_mode(USER_CODE_VA, user_rsp);
     // jump_to_user_mode() is `-> !` so we never reach here.
     // The program exercises every syscall and error path, then calls
-    // sys_exit(0) only if each result matched; the kernel logs the exit code
-    // and halts (no scheduler yet).
+    // sys_exit(0) only if each result matched. That ends the boot task; the
+    // echo server and the idle task run on.
 }
 
 // ---------------------------------------------------------------------------
