@@ -4,15 +4,16 @@
 **Date:** 2026-01-04  
 **Status:** Design Phase (Phase 0)
 
-> **Superseded in part by [ADR-0006](adr/ADR-0006-ipc-mechanism.md),** which takes precedence
-> where the two differ:
+> **Superseded in part by [ADR-0006](adr/ADR-0006-ipc-mechanism.md) and
+> [ADR-0013](adr/ADR-0013-synchronous-send-receive-call.md),** which take precedence where they
+> differ:
 > - senders block until a receiver takes the message, so an endpoint queues tasks, not messages;
 > - endpoints need no `connect` step and have the states Open, Waiting and Closed;
-> - a message is a fixed 128 bytes with 48 inline bytes, not 256.
+> - a message is a fixed 128 bytes with 48 inline bytes, not 256;
+> - `call` sends and waits for the answer, which the server gives with `reply`.
 >
-> Endpoints, channels and the message layout are implemented (Phase 2.4.1). Sending and
-> receiving are not yet: [ADR-0013](adr/ADR-0013-synchronous-send-receive-call.md) proposes
-> their design (2.4.2).
+> Endpoints, send, receive, call and reply are implemented (Phases 2.4.1–2.4.2). Buffers
+> (2.4.3), capabilities in messages (2.4.4), timeouts and non-blocking variants are not.
 
 ---
 

@@ -2,6 +2,8 @@
 
 use core::mem::{offset_of, size_of};
 
+/// Bytes a [`Message`] takes in user memory.
+pub const MESSAGE_SIZE: usize = 128;
 /// Inline data words in a [`Message`] (48 bytes).
 pub const MAX_MESSAGE_WORDS: usize = 6;
 /// Capability slots in a [`Message`].
@@ -65,7 +67,7 @@ pub struct Message {
 // ADR-0006 §3: the layout is ABI. Each field is pinned, so none can move
 // without failing the build.
 const _: () = {
-    assert!(size_of::<Message>() == 128);
+    assert!(size_of::<Message>() == MESSAGE_SIZE);
     assert!(offset_of!(Message, label) == 0);
     assert!(offset_of!(Message, badge) == 8);
     assert!(offset_of!(Message, reserved) == 16);
@@ -98,6 +100,57 @@ pub enum MessageError {
 }
 
 impl Message {
+    /// Read a message from its bytes in user memory. Every byte pattern is a
+    /// message; [`validate`](Self::validate) decides if it is a good one.
+    pub fn from_bytes(bytes: &[u8; MESSAGE_SIZE]) -> Self {
+        let u64_at = |at: usize| u64::from_le_bytes(array_at(bytes, at));
+        let u32_at = |at: usize| u32::from_le_bytes(array_at(bytes, at));
+        Self {
+            label: u64_at(offset_of!(Message, label)),
+            badge: u64_at(offset_of!(Message, badge)),
+            reserved: u64_at(offset_of!(Message, reserved)),
+            word_count: bytes[offset_of!(Message, word_count)],
+            cap_count: bytes[offset_of!(Message, cap_count)],
+            padding: array_at(bytes, offset_of!(Message, padding)),
+            words: core::array::from_fn(|i| u64_at(offset_of!(Message, words) + 8 * i)),
+            caps: core::array::from_fn(|i| u64_at(offset_of!(Message, caps) + 8 * i)),
+            buffer: BufferRef {
+                handle: u64_at(offset_of!(Message, buffer)),
+                offset: u32_at(offset_of!(Message, buffer) + offset_of!(BufferRef, offset)),
+                len: u32_at(offset_of!(Message, buffer) + offset_of!(BufferRef, len)),
+            },
+        }
+    }
+
+    /// The message's bytes as they are laid out in user memory.
+    pub fn to_bytes(&self) -> [u8; MESSAGE_SIZE] {
+        let mut bytes = [0; MESSAGE_SIZE];
+        let mut put = |at: usize, value: &[u8]| bytes[at..at + value.len()].copy_from_slice(value);
+        put(offset_of!(Message, label), &self.label.to_le_bytes());
+        put(offset_of!(Message, badge), &self.badge.to_le_bytes());
+        put(offset_of!(Message, reserved), &self.reserved.to_le_bytes());
+        put(offset_of!(Message, word_count), &[self.word_count]);
+        put(offset_of!(Message, cap_count), &[self.cap_count]);
+        put(offset_of!(Message, padding), &self.padding);
+        for (i, word) in self.words.iter().enumerate() {
+            put(offset_of!(Message, words) + 8 * i, &word.to_le_bytes());
+        }
+        for (i, cap) in self.caps.iter().enumerate() {
+            put(offset_of!(Message, caps) + 8 * i, &cap.to_le_bytes());
+        }
+        let buffer = offset_of!(Message, buffer);
+        put(buffer, &self.buffer.handle.to_le_bytes());
+        put(
+            buffer + offset_of!(BufferRef, offset),
+            &self.buffer.offset.to_le_bytes(),
+        );
+        put(
+            buffer + offset_of!(BufferRef, len),
+            &self.buffer.len.to_le_bytes(),
+        );
+        bytes
+    }
+
     /// Check everything the layout alone can decide. Malformed messages are
     /// rejected, never repaired.
     ///
@@ -127,9 +180,34 @@ impl Message {
     }
 }
 
+fn array_at<const K: usize>(bytes: &[u8; MESSAGE_SIZE], at: usize) -> [u8; K] {
+    core::array::from_fn(|i| bytes[at + i])
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BufferRef, Message, MessageError, MAX_MESSAGE_CAPS, MAX_MESSAGE_WORDS};
+    use super::{
+        BufferRef, Message, MessageError, MAX_MESSAGE_CAPS, MAX_MESSAGE_WORDS, MESSAGE_SIZE,
+    };
+
+    #[test]
+    fn bytes_map_to_the_documented_offsets() {
+        // Every byte differs, so a misplaced or swapped field shows.
+        let bytes: [u8; MESSAGE_SIZE] = core::array::from_fn(|i| i as u8);
+        let m = Message::from_bytes(&bytes);
+        assert_eq!(m.label, 0x0706_0504_0302_0100);
+        assert_eq!(m.badge, 0x0f0e_0d0c_0b0a_0908);
+        assert_eq!(m.reserved, 0x1716_1514_1312_1110);
+        assert_eq!((m.word_count, m.cap_count), (24, 25));
+        assert_eq!(m.padding, [26, 27, 28, 29, 30, 31]);
+        assert_eq!(m.words[0], 0x2726_2524_2322_2120);
+        assert_eq!(m.words[5], 0x4f4e_4d4c_4b4a_4948);
+        assert_eq!(m.caps[0], 0x5756_5554_5352_5150);
+        assert_eq!(m.caps[3], 0x6f6e_6d6c_6b6a_6968);
+        assert_eq!(m.buffer.handle, 0x7776_7574_7372_7170);
+        assert_eq!((m.buffer.offset, m.buffer.len), (0x7b7a_7978, 0x7f7e_7d7c));
+        assert_eq!(m.to_bytes(), bytes, "and back");
+    }
 
     fn full() -> Message {
         Message {

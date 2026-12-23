@@ -207,7 +207,7 @@ same `EPIPE`, so callers do not have to handle a race.
 
 ### 7. Rules for the tasks that follow
 
-[ADR-0013](ADR-0013-synchronous-send-receive-call.md) proposes how #81 meets its two.
+[ADR-0013](ADR-0013-synchronous-send-receive-call.md) describes how #81 met its two.
 
 - **#81: a wake-up must not be lost.** `scheduler::wake` fails if the task has not blocked yet.
   Between queueing a task and blocking it, nobody else may run. Inside a syscall that already

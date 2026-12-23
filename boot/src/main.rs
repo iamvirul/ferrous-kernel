@@ -1887,6 +1887,11 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
             ferrous_kernel::ipc::smoke_test();
             serial_write_str("[OK] IPC endpoint smoke test complete\r\n");
 
+            // Phase 2.4.2 — send, receive, call and reply (ADR-0013).
+            serial_write_str("\r\n[...] IPC exchange smoke test (Phase 2.4.2)\r\n");
+            ferrous_kernel::ipc::exchange_smoke_test();
+            serial_write_str("[OK] IPC exchange smoke test complete\r\n");
+
             // ---------------------------------------------------------------
             // Step 17: Kernel / User Mode Transition smoke test (Phase 2.1.4)
             //
@@ -1907,7 +1912,8 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
             //      SYSCALL/SYSRET, checking each RAX result in ring 3.
             //   9. It calls sys_exit(0) only if every check passed (otherwise
             //      sys_exit(N) names the failing check). The kernel logs the
-            //      code and halts; control never returns to the boot path.
+            //      code, ends the process and runs the remaining tasks;
+            //      control never returns to the boot path.
             //
             // Expected serial output:
             //   "Kernel/user mode transition smoke test (Phase 2.1.4)"
@@ -1968,6 +1974,10 @@ const USER_SPIN_ITERATIONS: u32 = 10_000_000;
 const fn cap_handle(slot: u64, generation: u64) -> u64 {
     (generation << 16) | slot
 }
+
+/// The ring-3 program's handle to the echo server's endpoint: the first slot
+/// after init's manifest.
+const USER_ECHO_CAP: u64 = cap_handle(5, 1);
 
 extern "C" {
     /// The ring-3 program's delegation-target pid slot (patched after copy).
@@ -2116,7 +2126,8 @@ global_asm!(
     "jnz 3b",
     // Capability syscalls (ADR-0011). This process is init, holding its
     // manifest (ADR-0012) in slots 1–4. The checks use the endpoint-creation
-    // root, {root} (WRITE | GRANT), so derived capabilities start at slot 5.
+    // root, {root} (WRITE | GRANT), and slot 5 holds the echo server's
+    // endpoint, so derived capabilities start at slot 6.
     // The delegation target is a child holding only itself, so it receives
     // from slot 2 on; the harness patched its pid into
     // `__user_smoke_target_pid`. R12 holds the use-only child, and R13 the
@@ -2129,7 +2140,7 @@ global_asm!(
     "cmp rax, rdx",
     "mov edi, 15",
     "jne 80f",
-    // 16. derive(root, WRITE) → handle for slot 5, generation 1
+    // 16. derive(root, WRITE) → handle for slot 6, generation 1
     "mov eax, {cap_derive}",
     "mov rdi, {root}",
     "mov esi, {use_}",
@@ -2197,43 +2208,43 @@ global_asm!(
     "cmp rax, {target_slot2}",
     "mov edi, 23",
     "jne 80f",
-    // 24. derive(root, WRITE) → slot 6, generation 1
+    // 24. derive(root, WRITE) → slot 7, generation 1
     "mov eax, {cap_derive}",
     "mov rdi, {root}",
     "mov esi, {use_}",
     "syscall",
-    "cmp rax, {slot6_gen1}",
+    "cmp rax, {spare_gen1}",
     "mov edi, 24",
     "jne 80f",
     // 25. remove it → 0
     "mov eax, {cap_remove}",
-    "mov rdi, {slot6_gen1}",
+    "mov rdi, {spare_gen1}",
     "syscall",
     "test rax, rax",
     "mov edi, 25",
     "jnz 80f",
     // 26. remove it again: the handle is stale → -EBADF
     "mov eax, {cap_remove}",
-    "mov rdi, {slot6_gen1}",
+    "mov rdi, {spare_gen1}",
     "syscall",
     "cmp rax, {ebadf}",
     "mov edi, 26",
     "jne 80f",
-    // 27. derive again: slot 6 is reused at generation 2
+    // 27. derive again: slot 7 is reused at generation 2
     "mov eax, {cap_derive}",
     "mov rdi, {root}",
     "mov esi, {use_}",
     "syscall",
-    "cmp rax, {slot6_gen2}",
+    "cmp rax, {spare_gen2}",
     "mov edi, 27",
     "jne 80f",
-    // 28. derive(root, WRITE | GRANT) → slot 7, generation 1. R13 holds
+    // 28. derive(root, WRITE | GRANT) → slot 8, generation 1. R13 holds
     //     this delegable child.
     "mov eax, {cap_derive}",
     "mov rdi, {root}",
     "mov esi, {use_grant}",
     "syscall",
-    "cmp rax, {slot7_gen1}",
+    "cmp rax, {delegable}",
     "mov edi, 28",
     "jne 80f",
     "mov r13, rax",
@@ -2335,6 +2346,13 @@ global_asm!(
     "or rax, rbx",
     "mov edi, 53",
     "jnz 80f",
+    // 68. one more endpoint, left open for sys_exit to close
+    "mov eax, {endpoint_create}",
+    "mov rdi, {root}",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 68",
+    "js 80f",
     // 33. revoke(root) → 4: root, both remaining children, and the
     //     target's copy of the root
     "mov eax, {cap_revoke}",
@@ -2345,7 +2363,7 @@ global_asm!(
     "jne 80f",
     // 34. remove of a revoked, untouched handle → -EBADF (ADR-0011 §5)
     "mov eax, {cap_remove}",
-    "mov rdi, {slot6_gen2}",
+    "mov rdi, {spare_gen2}",
     "syscall",
     "cmp rax, {ebadf}",
     "mov edi, 34",
@@ -2449,7 +2467,195 @@ global_asm!(
     "test rax, rax",
     "mov edi, 45",
     "jnz 80f",
-    // All checks passed: log success and exit with code 0.
+    // Send, receive, call and reply (ADR-0013). A kernel task serves the
+    // endpoint {echo} and answers with label + 1, word 0 doubled, and
+    // the number of messages it has received in word 1. Each call switches
+    // this program out and back in. Two messages on the
+    // stack: the request at [rsp], the reply at [rsp + 128].
+    "sub rsp, 256",
+    "mov rdi, rsp",
+    "mov ecx, 32",
+    "xor eax, eax",
+    "rep stosq",
+    // 54. ipc_call with the null handle → -EBADF
+    "mov eax, {ipc_call}",
+    "xor edi, edi",
+    "mov rsi, rsp",
+    "lea rdx, [rsp + 128]",
+    "syscall",
+    "cmp rax, {ebadf}",
+    "mov edi, 54",
+    "jne 80f",
+    // 55. ipc_send through a receive-only capability, with a bad pointer →
+    //     -EACCES, not -EFAULT: authority is checked first
+    "mov eax, {cap_derive}",
+    "mov edi, {echo}",
+    "mov esi, {read}",
+    "syscall",
+    "mov r14, rax",
+    "mov eax, {ipc_send}",
+    "mov rdi, r14",
+    "mov rsi, {kernel_high}",
+    "syscall",
+    "cmp rax, {eacces}",
+    "mov edi, 55",
+    "jne 80f",
+    // 66. ipc_call through it → -EACCES
+    "mov eax, {ipc_call}",
+    "mov rdi, r14",
+    "mov rsi, rsp",
+    "lea rdx, [rsp + 128]",
+    "syscall",
+    "cmp rax, {eacces}",
+    "mov edi, 66",
+    "jne 80f",
+    // 67. ipc_receive through a send-only capability → -EACCES
+    "mov eax, {cap_derive}",
+    "mov edi, {echo}",
+    "mov esi, {use_}",
+    "syscall",
+    "mov rdi, rax",
+    "mov eax, {ipc_receive}",
+    "mov rsi, rsp",
+    "syscall",
+    "cmp rax, {eacces}",
+    "mov edi, 67",
+    "jne 80f",
+    // 56. ipc_call with a kernel address as the message → -EFAULT
+    "mov eax, {ipc_call}",
+    "mov edi, {echo}",
+    "mov rsi, {kernel_high}",
+    "lea rdx, [rsp + 128]",
+    "syscall",
+    "cmp rax, {efault}",
+    "mov edi, 56",
+    "jne 80f",
+    // 57. ipc_call with a read-only reply buffer (the code page) → -EFAULT.
+    //     Nothing may be sent: check 61 is the first message the server gets.
+    "mov eax, {ipc_call}",
+    "mov edi, {echo}",
+    "mov rsi, rsp",
+    "lea rdx, [rip + __user_smoke_start]",
+    "syscall",
+    "cmp rax, {efault}",
+    "mov edi, 57",
+    "jne 80f",
+    // 58. a message with a badge set by the sender → -EINVAL
+    "mov qword ptr [rsp + 8], 1",
+    "mov eax, {ipc_send}",
+    "mov edi, {echo}",
+    "mov rsi, rsp",
+    "syscall",
+    "mov qword ptr [rsp + 8], 0",
+    "cmp rax, {einval}",
+    "mov edi, 58",
+    "jne 80f",
+    // 59. a well-formed message with a capability: not supported → -EINVAL
+    "mov byte ptr [rsp + 25], 1",
+    "mov qword ptr [rsp + 80], {log_cap}",
+    "mov eax, {ipc_send}",
+    "mov edi, {echo}",
+    "mov rsi, rsp",
+    "syscall",
+    "mov byte ptr [rsp + 25], 0",
+    "mov qword ptr [rsp + 80], 0",
+    "cmp rax, {einval}",
+    "mov edi, 59",
+    "jne 80f",
+    // 60. ipc_reply with no call to answer → -ESRCH
+    "mov eax, {ipc_reply}",
+    "mov rdi, rsp",
+    "syscall",
+    "cmp rax, {esrch}",
+    "mov edi, 60",
+    "jne 80f",
+    // 61. ipc_call(label 41, word 21) → label 42, word 42, first message
+    "mov qword ptr [rsp], 41",
+    "mov byte ptr [rsp + 24], 1",
+    "mov qword ptr [rsp + 32], 21",
+    "mov eax, {ipc_call}",
+    "mov edi, {echo}",
+    "mov rsi, rsp",
+    "lea rdx, [rsp + 128]",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 61",
+    "jnz 80f",
+    "cmp qword ptr [rsp + 128], 42",
+    "jne 80f",
+    "cmp qword ptr [rsp + 160], 42",
+    "jne 80f",
+    "cmp qword ptr [rsp + 168], 1",
+    "jne 80f",
+    // 62. call again with the reply as both message and buffer → 43, 84, second
+    "mov eax, {ipc_call}",
+    "mov edi, {echo}",
+    "lea rsi, [rsp + 128]",
+    "lea rdx, [rsp + 128]",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 62",
+    "jnz 80f",
+    "cmp qword ptr [rsp + 128], 43",
+    "jne 80f",
+    "cmp qword ptr [rsp + 160], 84",
+    "jne 80f",
+    "cmp qword ptr [rsp + 168], 2",
+    "jne 80f",
+    // 69. the largest values: the server's arithmetic wraps → 0, 0, third
+    "mov qword ptr [rsp], -1",
+    "mov qword ptr [rsp + 32], -1",
+    "shl qword ptr [rsp + 32], 63",
+    "mov eax, {ipc_call}",
+    "mov edi, {echo}",
+    "mov rsi, rsp",
+    "lea rdx, [rsp + 128]",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 69",
+    "jnz 80f",
+    "cmp qword ptr [rsp + 128], 0",
+    "jne 80f",
+    "cmp qword ptr [rsp + 160], 0",
+    "jne 80f",
+    "cmp qword ptr [rsp + 168], 3",
+    "jne 80f",
+    // 63. a plain ipc_send → 0. The server then calls this program.
+    "mov eax, {ipc_send}",
+    "mov edi, {echo}",
+    "mov rsi, rsp",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 63",
+    "jnz 80f",
+    // 70. ipc_receive: take that call, and never answer it
+    "mov eax, {ipc_receive}",
+    "mov edi, {echo}",
+    "mov rsi, rsp",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 70",
+    "jnz 80f",
+    "cmp qword ptr [rsp], {unanswered}",
+    "jne 80f",
+    // 64. close the endpoint → 0. The received call stays open.
+    "mov eax, {endpoint_close}",
+    "mov edi, {echo}",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 64",
+    "jnz 80f",
+    // 65. ipc_receive on it → -EPIPE
+    "mov eax, {ipc_receive}",
+    "mov edi, {echo}",
+    "mov rsi, rsp",
+    "syscall",
+    "cmp rax, {epipe}",
+    "mov edi, 65",
+    "jne 80f",
+    "add rsp, 256",
+    // All checks passed: log success and exit with code 0, still owing the
+    // server an answer. The server then reports whether it was released.
     "mov eax, {log}",
     "mov edi, {log_cap}",
     "lea rsi, [rip + __user_smoke_done]",
@@ -2499,6 +2705,11 @@ global_asm!(
     cap_remove = const ferrous_syscall::SyscallNumber::CapRemove as u64,
     endpoint_create = const ferrous_syscall::SyscallNumber::EndpointCreate as u64,
     endpoint_close = const ferrous_syscall::SyscallNumber::EndpointClose as u64,
+    ipc_send = const ferrous_syscall::SyscallNumber::IpcSend as u64,
+    ipc_receive = const ferrous_syscall::SyscallNumber::IpcReceive as u64,
+    ipc_call = const ferrous_syscall::SyscallNumber::IpcCall as u64,
+    ipc_reply = const ferrous_syscall::SyscallNumber::IpcReply as u64,
+    unanswered = const ferrous_kernel::ipc::UNANSWERED_CALL,
     self_cap = const ferrous_syscall::SELF_HANDLE,
     log_cap = const ferrous_syscall::INIT_LOG_HANDLE,
     root = const ferrous_syscall::INIT_ENDPOINTS_HANDLE,
@@ -2507,12 +2718,14 @@ global_asm!(
     self_info = const ferrous_syscall::pack_cap_info(1, 0b1_0001),
     root_info = const ferrous_syscall::pack_cap_info(8, 0b1010),
     endpoint_info = const ferrous_syscall::pack_cap_info(3, 0b1_1011),
-    child = const cap_handle(5, 1),
-    slot6_gen1 = const cap_handle(6, 1),
-    slot6_gen2 = const cap_handle(6, 2),
-    slot7_gen1 = const cap_handle(7, 1),
+    echo = const USER_ECHO_CAP,
+    child = const cap_handle(6, 1),
+    spare_gen1 = const cap_handle(7, 1),
+    spare_gen2 = const cap_handle(7, 2),
+    delegable = const cap_handle(8, 1),
     target_slot2 = const cap_handle(2, 1),
     target_slot3 = const cap_handle(3, 1),
+    read = const 0b0001u32,
     use_ = const 0b0010u32,
     grant = const 0b1000u32,
     use_grant = const 0b1010u32,
@@ -2692,13 +2905,20 @@ unsafe fn kernel_user_mode_smoke_test() {
 
     // Step 18.2 — Run the program as init, with a child process as its
     // delegation target. Init holds what `create_init` gave it (ADR-0012);
-    // the harness grants nothing.
+    // the only
+    // thing the harness adds is a kernel task serving one of its endpoints.
     {
         use ferrous_kernel::sched::scheduler::{set_owner, BOOT_TASK};
         use ferrous_kernel::task::registry;
 
         let init = registry::lookup(registry::INIT_PID).expect("init was created in step 27");
         let target = registry::create().expect("register the delegation target");
+        let echo = ferrous_kernel::ipc::start_echo_server(init.capabilities());
+        assert_eq!(
+            echo.raw(),
+            USER_ECHO_CAP,
+            "the program hard-codes its handle to the echo server"
+        );
         set_owner(BOOT_TASK, init.id).expect("boot task exists");
         let pid_offset =
             core::ptr::addr_of!(__user_smoke_target_pid) as usize - program_start as usize;
@@ -2725,8 +2945,9 @@ unsafe fn kernel_user_mode_smoke_test() {
     let new_pml4 = &mut *(aspace.pml4_phys() as *mut ferrous_kernel::memory::paging::PageTable);
     *new_pml4.entry_mut(0) = *boot_pml4.entry(0);
 
-    // Switch to the new address space.
-    aspace.switch_to();
+    // Enter the new address space, and record it with the scheduler: the
+    // program is switched out whenever it blocks (ADR-0013 §5).
+    ferrous_kernel::sched::scheduler::adopt_address_space(aspace.pml4_phys());
 
     // Step 17.5 — Jump to ring 3 via IRETQ.
     //
@@ -2735,8 +2956,8 @@ unsafe fn kernel_user_mode_smoke_test() {
     x86_64::syscall::jump_to_user_mode(USER_CODE_VA, user_rsp);
     // jump_to_user_mode() is `-> !` so we never reach here.
     // The program exercises every syscall and error path, then calls
-    // sys_exit(0) only if each result matched; the kernel logs the exit code
-    // and halts (no scheduler yet).
+    // sys_exit(0) only if each result matched. That ends the boot task; the
+    // echo server and the idle task run on.
 }
 
 // ---------------------------------------------------------------------------

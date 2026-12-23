@@ -11,6 +11,7 @@
 //! |----------|------|
 //! | [`yield_now`] | voluntary (also `sys_yield`) |
 //! | [`block_current`] / [`wake`] | blocking wait / event wake-up |
+//! | [`block_current_with`] | blocking wait that cannot miss its wake-up |
 //! | [`exit_current`] | task exit |
 //! | [`scheduler_tick`] | timer ISR hook (#75): accounting only, never switches |
 //! | [`preempt_if_needed`] | safe point: switches if a tick asked for it |
@@ -28,8 +29,8 @@ use ferrous_sched::{RoundRobin, RunQueueError, SleepQueue, SwitchReason};
 
 use super::switch::{init_kernel_task_context, switch_to};
 use super::RUN_QUEUE_CAPACITY;
-use crate::arch::x86_64::cpu::{disable_interrupts, irq_disable_depth};
-use crate::memory::address_space::active_pml4_phys;
+use crate::arch::x86_64::cpu::{disable_interrupts, irq_disable_depth, InterruptGuard};
+use crate::memory::address_space::{active_pml4_phys, load_page_table_root};
 use crate::sync::IrqSpinLock;
 use crate::task::{ProcessId, TaskControlBlock, TaskId, TaskPriority, TaskState};
 
@@ -336,6 +337,26 @@ pub fn set_owner(id: TaskId, pid: ProcessId) -> Result<(), SchedError> {
     with_tcb(id, |t| t.set_owner_pid(pid)).ok_or(SchedError::NoSuchTask)
 }
 
+/// Move the running task into the address space rooted at `root`: load CR3
+/// and record it in the TCB together, so the task keeps it when it is
+/// switched out and back in (ADR-0013 §5).
+///
+/// # Panics
+///
+/// Before [`init`].
+///
+/// # Safety
+///
+/// `root` must satisfy the contract of `load_page_table_root` and of
+/// `TaskControlBlock::new`: a valid PML4 that maps the kernel and every
+/// kernel stack identically, and that outlives the task.
+pub unsafe fn adopt_address_space(root: u64) {
+    let _irq = disable_interrupts();
+    let id = current_task().expect("adopt_address_space before scheduler init");
+    with_tcb(id, |t| t.set_page_table_root(root)).expect("the running task exists");
+    load_page_table_root(root);
+}
+
 /// Number of Ready tasks waiting for the CPU.
 pub fn runnable_count() -> usize {
     SCHEDULER.lock().as_ref().map_or(0, |s| s.policy.queued())
@@ -422,6 +443,23 @@ pub fn block_current() {
     schedule(SwitchReason::Block);
 }
 
+/// Block the running task inside an interrupt-disabled scope that the caller
+/// opened before it made itself visible to whoever will [`wake`] it
+/// (ADR-0013 §1).
+///
+/// Nothing else runs on this CPU between opening the scope and the switch,
+/// so the wake-up cannot come before the task has blocked. With
+/// [`block_current`] it can, and is then lost. Holds on one CPU only.
+///
+/// # Panics
+///
+/// If any other interrupt scope or lock is open, if called by the idle task,
+/// or before [`init`].
+pub fn block_current_with(scope: InterruptGuard) {
+    assert!(is_initialized(), "block_current_with before scheduler init");
+    schedule_in(SwitchReason::Block, scope);
+}
+
 /// Make a blocked task runnable again (back of the queue).
 ///
 /// # Errors
@@ -503,6 +541,9 @@ pub fn is_queued(id: TaskId) -> bool {
 /// If called by the idle task, or before [`init`].
 pub fn exit_current() -> ! {
     assert!(is_initialized(), "exit_current before scheduler init");
+    // Here rather than in each task, so no caller can be left waiting for a
+    // reply from a task that forgot.
+    crate::ipc::release_current();
     schedule(SwitchReason::Exit);
     unreachable!("scheduler: an exited task was resumed");
 }
@@ -520,8 +561,17 @@ fn schedule(reason: SwitchReason) {
         0,
         "schedule: called with an interrupt scope or lock held"
     );
-    // The switch guard: the only interrupt scope open at `switch_to`.
-    let irq = disable_interrupts();
+    schedule_in(reason, disable_interrupts());
+}
+
+/// [`schedule`], using `irq` as the switch guard: the only interrupt scope
+/// open at `switch_to`.
+fn schedule_in(reason: SwitchReason, irq: InterruptGuard) {
+    assert_eq!(
+        irq_disable_depth(),
+        1,
+        "schedule: another interrupt scope or lock is still held"
+    );
 
     // Decide and update TCB states under the lock; take raw pointers only.
     let (prev, next) = {

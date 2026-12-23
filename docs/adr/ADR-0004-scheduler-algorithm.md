@@ -89,7 +89,8 @@ State: the run queue, `current: T`, the `idle: T` handle, `slice_ticks`,
   3. `switch_to(prev, next, &guard)`;
   4. on resume, drop the guard.
 - **Entry points:**
-  - Voluntary: `yield_now()` (also used by `sys_yield`), `block_current()`, and
+  - Voluntary: `yield_now()` (also used by `sys_yield`), `block_current()` (and
+    `block_current_with(scope)`, which cannot miss its wake-up, ADR-0013), and
     `exit_current() -> !`.
   - Involuntary: `scheduler_tick()` is the **timer ISR hook for #75**. It charges one
     tick of CPU time to the running task and updates the policy, and it never switches.

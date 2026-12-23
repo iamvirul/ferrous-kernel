@@ -4,14 +4,13 @@
 //! to the kernel stack, and calls [`dispatch`]. Its return value is placed
 //! in the user's RAX. Numbers, errors, and pointer rules come from the
 //! shared `ferrous-syscall` ABI crate. Capability syscalls (4–8) live in
-//! [`cap`] (ADR-0011) and IPC syscalls (9–10) in [`ipc`] (ADR-0006).
+//! [`cap`] (ADR-0011) and IPC syscalls (9–14) in [`ipc`] (ADR-0006,
+//! ADR-0013).
 //!
-//! # Interim semantics (until the scheduler, Phase 2.2.2)
+//! # Interim semantics
 //!
-//! - `sys_yield` calls the scheduler (Phase 2.2.2). Ring-3 code is not yet
-//!   a scheduled task of its own, so today it always resumes immediately.
-//! - `sys_exit` logs the exit code and halts: with a single task and no
-//!   scheduler, nothing else can run.
+//! Ring 3 still runs on the boot task, and `sys_exit` neither reaps the task
+//! nor reports the exit code to a parent (#85).
 
 pub mod cap;
 mod cap_smoke;
@@ -23,15 +22,16 @@ use ferrous_syscall::{
     encode_result, validate_log_args, validate_log_text, SyscallNumber, SyscallResult, LOG_MAX_LEN,
 };
 
-use crate::arch::x86_64::cpu::halt_forever;
+use crate::task::registry;
 
 /// Raw syscall arguments in ABI order: RDI, RSI, RDX, R10, R8, R9.
 pub type RawArgs = [u64; 6];
 
 /// Decode `number`, run its handler, and encode the result for RAX.
 ///
-/// Unknown and reserved numbers return `-ENOSYS`. No path allocates, and
-/// every path finishes in time bounded by constants (see each handler).
+/// Unknown and reserved numbers return `-ENOSYS`. No path allocates. The
+/// IPC calls that wait for another process may block; every other path
+/// finishes in time bounded by constants (see each handler).
 ///
 /// # Safety
 ///
@@ -50,6 +50,10 @@ pub unsafe fn dispatch(number: u64, args: RawArgs) -> u64 {
         Ok(SyscallNumber::CapRemove) => cap::sys_cap_remove(args[0]),
         Ok(SyscallNumber::EndpointCreate) => ipc::sys_endpoint_create(args[0]),
         Ok(SyscallNumber::EndpointClose) => ipc::sys_endpoint_close(args[0]),
+        Ok(SyscallNumber::IpcSend) => ipc::sys_ipc_send(args[0], args[1]),
+        Ok(SyscallNumber::IpcReceive) => ipc::sys_ipc_receive(args[0], args[1]),
+        Ok(SyscallNumber::IpcCall) => ipc::sys_ipc_call(args[0], args[1], args[2]),
+        Ok(SyscallNumber::IpcReply) => ipc::sys_ipc_reply(args[0]),
         Err(error) => Err(error),
     };
     if let Err(error) = result {
@@ -64,17 +68,22 @@ fn exit_code_from_arg(raw: u64) -> i32 {
     raw as u32 as i32
 }
 
-/// `sys_exit(code)`: terminate the calling process. Never returns.
+/// `sys_exit(code)`: end the calling process. Never returns; the scheduler
+/// runs the next task.
 ///
-/// Interim: there is no scheduler or process teardown yet, so after
-/// recording the exit the CPU halts. Phase 2.2 replaces the halt with
-/// "mark the process Exiting and schedule the next task".
+/// Unregistering the process closes its endpoints, and ending the task lets
+/// go of a caller it still owes a reply, so nobody waits for a process that
+/// is gone (ADR-0006 §6, ADR-0013 §6). A process has one task today; with
+/// more, the last one must do this (#85).
 fn sys_exit(code: i32) -> ! {
     log::info!(
         "sys_exit: process exited with code {code} ({} timer IRQs taken from ring 3)",
         crate::arch::x86_64::interrupts::user_mode_irqs()
     );
-    halt_forever()
+    if let Some(pid) = registry::current().map(|process| process.id) {
+        registry::unregister(pid);
+    }
+    crate::sched::scheduler::exit_current()
 }
 
 /// `sys_yield()`: give up the CPU (round-robin: back of the run queue).

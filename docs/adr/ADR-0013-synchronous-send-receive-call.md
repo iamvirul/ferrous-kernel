@@ -1,6 +1,6 @@
 # ADR-0013: Synchronous Send, Receive and Call
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Date:** 2026-12-22  
 **Deciders:** iamvirul  
 **Tags:** phase-2, ipc, scheduler, syscalls
@@ -343,19 +343,21 @@ added beside the implicit right.
 
 ## Implementation Plan
 
-- [ ] `ferrous-ipc`: `Exchange` with a test for every transition above, including nested calls,
+- [x] `ferrous-ipc`: `Exchange` with a test for every transition above, including nested calls,
   abandonment and closing in each state; message bytes round trip.
-- [ ] Scheduler: `block_current_with`, `adopt_address_space`, the CR3 assertion.
-- [ ] `kernel::ipc` operations, and `close` completing waiters with `Closed`.
-- [ ] `copy_to_user` and the four syscalls.
-- [ ] Boot self-test (next free step), with kernel tasks and the timer running:
+- [x] Scheduler: `block_current_with`, `adopt_address_space`, the CR3 assertion.
+- [x] `kernel::ipc` operations, and `close` completing waiters with `Closed`.
+- [x] `copy_to_user` and the four syscalls.
+- [x] Boot self-test (next free step), with kernel tasks and the timer running:
   - send first and receive first; several senders served in order;
   - call and reply, a nested call, and a server that receives again or exits while owing;
   - closing while tasks are blocked sending, receiving and calling;
-  - thousands of rounds under preemption, to exercise the window of §1.
-- [ ] Ring-3 test program: calls a kernel echo server, so it is switched out and resumed; sends
+  - thousands of rounds under preemption;
+  - a timer interrupt made to be pending between queueing and blocking (§1), because chance
+    almost never hits that window.
+- [x] Ring-3 test program: calls a kernel echo server, so it is switched out and resumed; sends
   with bad pointers, a read-only output buffer, a malformed message and missing rights.
-- [ ] Docs: `IPC_ARCHITECTURE.md`, ADR-0007's number table, ARCHITECTURE, ROADMAP, CHANGELOG.
+- [x] Docs: `IPC_ARCHITECTURE.md`, ADR-0007's number table, ARCHITECTURE, ROADMAP, CHANGELOG.
 
 ---
 
@@ -390,6 +392,23 @@ added beside the implicit right.
 ## Status History
 
 - 2026-12-22: Created (Status: Proposed)
+- 2026-12-22: Accepted (PR #187). Implemented in:
+  - `ferrous-ipc`: `Exchange`, and `Message::{from_bytes, to_bytes}`;
+  - `kernel/src/ipc/`: `send`, `receive`, `call`, `reply`;
+  - `kernel/src/sched/`: `block_current_with`, `adopt_address_space`, the CR3 assertion;
+  - `kernel/src/syscall/`: numbers 11–14 and `copy_to_user`.
+
+  *As built,* §6's `release_task` is `ipc::release_current`. `exit_current` calls it, so no
+  kernel task can forget to, and `sys_exit` now ends in `exit_current` as well. It takes nothing
+  off a queue, because a task that is running to its end cannot be on one.
+
+  `sys_exit` used to halt the CPU, so a released caller could not have run. It now unregisters
+  the process, which closes its endpoints, ends its task and lets the scheduler go on.
+  Reporting the exit to a parent and reaping the task remain #85.
+
+  Validated in QEMU in debug and release builds by boot checks 29.1–29.6 and ring-3 checks
+  54–70, the last of which exits while owing a reply (18.3). All 34 mutants tried are caught. One that reopens the window of §1 survived 3000
+  calls; check 29.6 was added to force the timing, and catches it on every boot.
 
 ---
 
@@ -402,5 +421,5 @@ added beside the implicit right.
 ## Approval
 
 - **Proposed by:** iamvirul on 2026-12-22
-- **Accepted by:** —
+- **Accepted by:** iamvirul on 2026-12-22 (PR #187)
 - **Reviewed by:** —

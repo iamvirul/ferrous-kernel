@@ -117,6 +117,14 @@ pub unsafe fn switch_to(
         "switch_to: only the switch guard may be open (release locks first)"
     );
 
+    // SAFETY: valid per the caller contract; the borrow ends here.
+    let prev_root = unsafe { (*prev).page_table_root() };
+    assert_eq!(
+        prev_root,
+        active_pml4_phys(),
+        "switch_to: CR3 was changed behind the scheduler; use adopt_address_space"
+    );
+
     // Everything we need from `next`, read through short-lived borrows that
     // end before the switch.
     let (next_stack_top, next_root, next_wants_interrupts) = {
