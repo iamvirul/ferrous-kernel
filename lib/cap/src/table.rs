@@ -1,7 +1,7 @@
 //! [`CapabilityTable`]: the fixed per-process capability table
 //! (ADR-0005 §4; slots carry a derivation node, ADR-0010 §2).
 
-use crate::{CapError, CapHandle, Capability, NodeId};
+use crate::{CapError, CapHandle, Capability, NodeId, ObjectRef};
 
 /// What an occupied slot holds: the capability and its derivation-tree
 /// node. The table stores the node but never interprets it; the kernel
@@ -205,6 +205,23 @@ impl CapabilityTable {
             }
         }
         cleared
+    }
+
+    /// Clear every entry that names `object`, as [`remove`](Self::remove)
+    /// would, and pass each one's node to `removed` for the kernel to
+    /// release. O(n).
+    ///
+    /// Used when an object leaves the only process that can hold
+    /// capabilities to it (ADR-0014 §1).
+    pub fn remove_object(&mut self, object: ObjectRef, mut removed: impl FnMut(NodeId)) {
+        for slot in self.slots.iter_mut().skip(1) {
+            if slot.entry.is_some_and(|e| e.capability.object() == object) {
+                if let Some(entry) = slot.entry.take() {
+                    slot.vacate();
+                    removed(entry.node);
+                }
+            }
+        }
     }
 
     /// The node of every occupied slot, for releasing them all when the
@@ -565,5 +582,26 @@ mod tests {
         let before = t.occupied();
         assert!(t.insert(received(1)).is_err());
         assert_eq!(t.occupied(), before);
+    }
+
+    #[test]
+    fn remove_object_clears_every_entry_that_names_it() {
+        let mut t = fresh();
+        let twin = CapEntry::new(endpoint(1).capability(), NodeId::new(50, 0));
+        let a = t.insert(endpoint(1)).unwrap();
+        let other = t.insert(endpoint(2)).unwrap();
+        let b = t.insert(twin).unwrap();
+        let mut nodes = Vec::new();
+        t.remove_object(endpoint(1).capability().object(), |n| nodes.push(n.index()));
+        assert_eq!(nodes, [1, 50]);
+        for h in [a, b] {
+            assert_eq!(t.lookup(h), Err(CapError::StaleHandle));
+        }
+        assert_eq!(t.lookup(other), Ok(endpoint(2)));
+        assert_eq!(
+            t.insert(endpoint(3)).unwrap().index(),
+            a.index(),
+            "reusable"
+        );
     }
 }
