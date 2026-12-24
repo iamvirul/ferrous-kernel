@@ -24,9 +24,11 @@
 use alloc::boxed::Box;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use super::buffer::buffer_count;
+use super::buffer_smoke::Party;
 use super::{
-    call, close, create_endpoint, current_slot, endpoint_count, receive, reply, send, wait,
-    Endpoint, IpcError, IpcState, Message, Outcome, IPC,
+    call, close, create_endpoint, current_slot, endpoint_count, receive, receive_with, reply, send,
+    wait, BufferRef, Endpoint, IpcError, IpcState, Message, Outcome, IPC,
 };
 use crate::arch::x86_64::cpu::disable_interrupts;
 use crate::cap::{CapHandle, CapabilitySpace, ObjectId, ObjectRef};
@@ -35,6 +37,7 @@ use crate::sched::scheduler::{
     TIME_SLICE_TICKS,
 };
 use crate::sync::IrqSpinLock;
+use crate::syscall::ipc::{sys_buffer_address, sys_buffer_create, sys_buffer_release};
 use crate::task::{registry, TaskId, TaskState};
 
 /// Label of the call that the ring-3 program receives and never answers.
@@ -346,15 +349,22 @@ fn client() -> ! {
 // The ring-3 program's peer
 // ---------------------------------------------------------------------------
 
-/// Start a kernel task that serves an endpoint owned by `space`'s process,
-/// and return that process's handle to it. It answers each call with the
-/// label plus one, the first word doubled, and in the second word how many
-/// messages it has received. A plain send makes it call that process back
-/// once (see [`call_exiting_process`]). It ends when the endpoint closes.
+/// The process the echo server runs as, and its `FrameAllocator` handle.
+static ECHO: IrqSpinLock<Option<(Party, u64)>> = IrqSpinLock::new(None);
+
+/// Start a task that serves an endpoint owned by `space`'s process, and
+/// return that process's handle to it. The server is a process with its own
+/// address space.
+///
+/// It answers each call with the label plus one, the first word doubled, and
+/// in the second word how many messages it has received. If a buffer came
+/// with the call, the answer carries a new one, holding the first 8 bytes of
+/// the range plus one. A plain send makes it call that process back once
+/// (see [`call_exiting_process`]). It ends when the endpoint closes.
 ///
 /// # Panics
 ///
-/// If the endpoint or the task cannot be created.
+/// If the endpoint, the process or the task cannot be created.
 pub fn start_echo_server(space: &CapabilitySpace) -> CapHandle {
     let handle = create_endpoint(space).expect("create the echo endpoint");
     let object = space.lookup(handle).map(|c| c.object());
@@ -362,25 +372,52 @@ pub fn start_echo_server(space: &CapabilitySpace) -> CapHandle {
         panic!("not an endpoint: {object:?}");
     };
     ENDPOINT_IDS.lock()[0] = Some(id);
+    let party = Party::new();
+    let frames = party.may_allocate();
+    *ECHO.lock() = Some((party, frames));
     start(echo);
     handle
 }
 
 fn echo() -> ! {
+    let (party, frames) = ECHO.lock().take().expect("set before the task started");
+    party.enter();
     let mut received = 0;
-    while let Ok(mut request) = receive(endpoint(0)) {
+    while let Ok(mut request) = receive_with(endpoint(0), true, || true) {
         received += 1;
         // Wrapping: ring 3 chooses these values.
         request.label = request.label.wrapping_add(1);
         request.word_count = 2;
         request.words[0] = request.words[0].wrapping_mul(2);
         request.words[1] = received;
+        if !request.buffer.is_null() {
+            request.buffer = answer_buffer(request.buffer, frames);
+        }
         if reply(&request) == Err(IpcError::NoCaller) {
             // A plain send tells the server to turn round and call back.
             call_exiting_process();
         }
     }
     exit_current()
+}
+
+/// Read a number from the received buffer, release it, and put the number
+/// plus one in a new one.
+fn answer_buffer(received: BufferRef, frames: u64) -> BufferRef {
+    let at = sys_buffer_address(received.handle).expect("just received");
+    // SAFETY: the ring-3 program sends an aligned 8-byte range, and the
+    // buffer is mapped here until it is released.
+    let number = unsafe { ((at + u64::from(received.offset)) as *const u64).read_volatile() };
+    sys_buffer_release(received.handle).expect("release");
+    let handle = sys_buffer_create(frames, 8).expect("create");
+    let at = sys_buffer_address(handle).expect("address");
+    // SAFETY: a new buffer, mapped writable here and used by nothing else.
+    unsafe { (at as *mut u64).write_volatile(number.wrapping_add(1)) };
+    BufferRef {
+        handle,
+        offset: 0,
+        len: 8,
+    }
 }
 
 /// Call the ring-3 program, which receives the call, closes this endpoint,
@@ -391,7 +428,8 @@ fn call_exiting_process() {
     assert_eq!(outcome, Err(IpcError::Closed), "nobody is left to answer");
     assert!(registry::lookup(registry::INIT_PID).is_none());
     assert_eq!(endpoint_count(), 0, "it left one open");
-    log::info!("[OK] 18.3) sys_exit releases an unanswered caller and closes its endpoints");
+    assert_eq!(buffer_count(), 0, "and a buffer");
+    log::info!("[OK] 18.3) sys_exit releases an unanswered caller, its endpoints and its buffers");
 }
 
 // ---------------------------------------------------------------------------

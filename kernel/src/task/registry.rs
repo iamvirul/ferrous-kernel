@@ -182,12 +182,14 @@ pub fn lookup(pid: ProcessId) -> Option<Arc<Process>> {
 
 /// Remove `pid` from the registry and return it. The process itself is
 /// dropped when the last `Arc` goes, which releases its capability space.
-/// The endpoints it created are closed now, waking anyone blocked on them.
+/// The endpoints it created are closed now, waking anyone blocked on them,
+/// and its message buffers are freed.
 pub fn unregister(pid: ProcessId) -> Option<Arc<Process>> {
     let removed = REGISTRY.lock().remove(pid);
     if removed.is_some() {
         log::debug!("process.unregister pid={pid}");
         crate::ipc::close_owned_by(pid);
+        crate::ipc::buffer::release_owned_by(pid);
     }
     removed
 }

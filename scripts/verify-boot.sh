@@ -336,6 +336,16 @@ EXPECTED_STRINGS=(
     "[OK] 29.6) a preemption already pending cannot come between queueing and blocking"
     "[OK] IPC exchange smoke test complete"
 
+    # Phase 2.4.3 — message buffers (ADR-0014)
+    "Message buffer smoke test (Phase 2.4.3)"
+    "[OK] 30.1) buffers are authorized, zeroed and guarded; their window is reserved"
+    "[OK] 30.2) 64 KiB moved: same bytes and address, read-only, gone from the sender"
+    "[OK] 30.3) a small copy leaves the sender its buffer, and needs live authority"
+    "[OK] 30.4) closed, unwanted and undeliverable: no buffer and no frame is lost"
+    "[OK] 30.5) a process's buffers and page tables are freed with it"
+    "[OK] 30.6) unmapped memory is not reachable through a stale translation"
+    "[OK] Message buffer smoke test complete"
+
     # Phase 2.1.4 — Kernel / User Mode Transition
     "Kernel/user mode transition smoke test (Phase 2.1.4)"
     "[OK] 17.1) GDT + TSS loaded (DPL=3 segments active)"
@@ -343,19 +353,20 @@ EXPECTED_STRINGS=(
     "[OK] 17.3) User code + stack pages mapped"
 
     # Phase 2.1.5 — System call interface. The ring-3 program checks every
-    # syscall result itself and exits with code 0 only if all 69 checks
+    # syscall result itself and exits with code 0 only if all 80 checks
     # passed (a non-zero code names the failing check), so this line proves
     # the dispatcher, the error encoding, repeated SYSCALL/SYSRET, and
     # (checks 15-37, ADR-0011) the capability syscalls. It runs as init, so
     # checks 38-45 cover its initial capabilities and sys_log (ADR-0012), and
     # checks 46-53 creating and closing an endpoint (ADR-0006). In checks
-    # 54-70 it talks to a kernel task, so it is switched out and resumed in
-    # its own address space (ADR-0013).
+    # 54-70 it talks to a server process, so it is switched out and resumed
+    # in its own address space (ADR-0013). In checks 71-81 they exchange
+    # message buffers (ADR-0014).
     "System call interface smoke test (Phase 2.1.5)"
     "[OK] 18.1) Ring-3 syscall test program loaded"
     "sys_exit: process exited with code 0"
     # Logged after sys_exit by the task whose call the program left unanswered.
-    "[OK] 18.3) sys_exit releases an unanswered caller and closes its endpoints"
+    "[OK] 18.3) sys_exit releases an unanswered caller, its endpoints and its buffers"
 )
 
 # Extended regular expressions that must match (for values that vary).

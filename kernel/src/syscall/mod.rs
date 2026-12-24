@@ -4,8 +4,8 @@
 //! to the kernel stack, and calls [`dispatch`]. Its return value is placed
 //! in the user's RAX. Numbers, errors, and pointer rules come from the
 //! shared `ferrous-syscall` ABI crate. Capability syscalls (4–8) live in
-//! [`cap`] (ADR-0011) and IPC syscalls (9–14) in [`ipc`] (ADR-0006,
-//! ADR-0013).
+//! [`cap`] (ADR-0011) and IPC syscalls (9–17) in [`ipc`] (ADR-0006,
+//! ADR-0013, ADR-0014).
 //!
 //! # Interim semantics
 //!
@@ -51,9 +51,12 @@ pub unsafe fn dispatch(number: u64, args: RawArgs) -> u64 {
         Ok(SyscallNumber::EndpointCreate) => ipc::sys_endpoint_create(args[0]),
         Ok(SyscallNumber::EndpointClose) => ipc::sys_endpoint_close(args[0]),
         Ok(SyscallNumber::IpcSend) => ipc::sys_ipc_send(args[0], args[1]),
-        Ok(SyscallNumber::IpcReceive) => ipc::sys_ipc_receive(args[0], args[1]),
-        Ok(SyscallNumber::IpcCall) => ipc::sys_ipc_call(args[0], args[1], args[2]),
+        Ok(SyscallNumber::IpcReceive) => ipc::sys_ipc_receive(args[0], args[1], args[2]),
+        Ok(SyscallNumber::IpcCall) => ipc::sys_ipc_call(args[0], args[1], args[2], args[3]),
         Ok(SyscallNumber::IpcReply) => ipc::sys_ipc_reply(args[0]),
+        Ok(SyscallNumber::BufferCreate) => ipc::sys_buffer_create(args[0], args[1]),
+        Ok(SyscallNumber::BufferAddress) => ipc::sys_buffer_address(args[0]),
+        Ok(SyscallNumber::BufferRelease) => ipc::sys_buffer_release(args[0]),
         Err(error) => Err(error),
     };
     if let Err(error) = result {

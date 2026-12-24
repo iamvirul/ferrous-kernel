@@ -58,6 +58,12 @@ pub fn live_nodes() -> usize {
     DERIVATION_TREE.lock().live_nodes()
 }
 
+/// `true` while the capability that `node` belongs to is held and not
+/// revoked. For an authority that was checked once and is used again later.
+pub fn is_live(node: NodeId) -> bool {
+    DERIVATION_TREE.lock().is_live(node)
+}
+
 /// Whether a new entry is the owner's or was delegated in by another
 /// process (ADR-0011 §4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -245,12 +251,37 @@ impl CapabilitySpace {
         expected: ObjectType,
         needed: Rights,
     ) -> Result<ObjectRef, CapError> {
-        let cap = self.lookup(handle)?;
-        let result = cap.require(expected, needed);
+        self.check_entry(handle, expected, needed)
+            .map(|(object, _)| object)
+    }
+
+    /// [`check`](Self::check), returning the capability's node as well, so
+    /// that [`is_live`] can tell later whether it still stands.
+    ///
+    /// # Errors
+    ///
+    /// As [`check`](Self::check).
+    pub fn check_entry(
+        &self,
+        handle: CapHandle,
+        expected: ObjectType,
+        needed: Rights,
+    ) -> Result<(ObjectRef, NodeId), CapError> {
+        let entry = self.lookup_entry(handle)?;
+        let result = entry.capability().require(expected, needed);
         if let Err(error) = result {
             self.deny("check", handle, error);
         }
-        result
+        result.map(|object| (object, entry.node()))
+    }
+
+    /// Remove every capability to `object` from this table. Descendants in
+    /// other tables would survive, as with [`remove`](Self::remove).
+    pub fn remove_object(&self, object: ObjectRef) {
+        self.table.lock().remove_object(object, |node| {
+            // Dead nodes need no release.
+            let _ = DERIVATION_TREE.lock().release(node);
+        });
     }
 
     /// Derive a child of the capability `handle` names, with `rights ⊆` its
