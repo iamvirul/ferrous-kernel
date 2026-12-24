@@ -45,6 +45,7 @@ use super::{
     frame_allocator,
     paging::{
         entry::{flags, PageTableEntry},
+        invlpg,
         table::PageTable,
         FrameAllocate, MapError, VirtualAddress,
     },
@@ -320,7 +321,7 @@ impl UnmapResult {
 ///
 /// # Safety
 ///
-/// Identity mapping (VA == PA) must hold.
+/// Identity mapping (VA == PA) must hold. CPL 0.
 unsafe fn unmap_4k_from(pml4_phys: u64, virt: VirtualAddress) -> UnmapResult {
     let mut r = UnmapResult::none();
 
@@ -375,6 +376,9 @@ unsafe fn unmap_4k_from(pml4_phys: u64, virt: VirtualAddress) -> UnmapResult {
         }
     }
 
+    // Before the caller frees anything: the CPU may still have the old
+    // translation, or cached the tables it went through.
+    flush_if_active(pml4_phys, virt);
     r
 }
 
@@ -505,6 +509,18 @@ unsafe fn every_level_has(pml4_phys: u64, virt: VirtualAddress, required: u64) -
 
     let pt = &*(pde.phys_addr() as *const PageTable);
     allows(*pt.entry(virt.pt_index()))
+}
+
+/// Discard the CPU's cached translation of `virt` if `pml4_phys` is the
+/// active root. Loading CR3 discards those of every other address space.
+///
+/// # Safety
+///
+/// CPL 0.
+unsafe fn flush_if_active(pml4_phys: u64, virt: VirtualAddress) {
+    if pml4_phys == active_pml4_phys() {
+        invlpg(virt.as_u64());
+    }
 }
 
 // ---------------------------------------------------------------------------
