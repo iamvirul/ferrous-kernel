@@ -12,8 +12,9 @@
 > - a message is a fixed 128 bytes with 48 inline bytes, not 256;
 > - `call` sends and waits for the answer, which the server gives with `reply`.
 >
-> Endpoints, send, receive, call and reply are implemented (Phases 2.4.1–2.4.2). Buffers
-> (2.4.3), capabilities in messages (2.4.4), timeouts and non-blocking variants are not.
+> Endpoints, send, receive, call and reply are implemented (Phases 2.4.1–2.4.2). Buffers are
+> not (2.4.3, proposed in [ADR-0014](adr/ADR-0014-message-buffers.md)), and neither are
+> capabilities in messages (2.4.4), timeouts and non-blocking variants.
 
 ---
 
