@@ -58,12 +58,16 @@ A buffer is a kernel object in its own `ObjectTable`, with one of two states:
 | `Owned(pid)` | in that process only | the owner, through a `MemoryRegion` capability |
 | `InTransit` | nowhere | nobody; the kernel holds it until the message is received |
 
-- **A buffer that is received gets a new identity.** Its slot, and so its address, stays the same,
-  but its generation is bumped, and the receiver's capability is the only one that names it. Every
-  capability from before the move is dead (`EBADF`), including others the sender had derived. This
-  also covers a move between two tasks of *one* process, where the owner does not change and a
-  leftover `WRITE` handle could otherwise send the received buffer on.
-- While a buffer is `InTransit`, every operation on it fails, whatever capability is used.
+- **Moving a buffer removes every capability to it from the sender's table,** at the moment it is
+  received, whether the receiver keeps it or not. Every use of an old handle is then `EBADF`,
+  including `sys_cap_info` and `sys_cap_derive`, which never look at the object itself. The same
+  happens when a buffer is released.
+- One table is enough, because a buffer cannot be delegated (below): all capabilities to it are in
+  its owner's table. That includes any the sender derived, which matters for a move between two
+  tasks of *one* process, where a leftover `WRITE` handle could otherwise send the received buffer
+  on. Removing an entry releases its derivation node as usual (ADR-0010).
+- While a buffer is `InTransit`, it may still come back, so its capabilities stay. Using, sending or
+  releasing it is `EBADF` until then.
 - The creator receives `READ | WRITE`, and a receiver receives `READ`. **Neither gets `GRANT`,**
   so a buffer can leave a process only inside a message. A delegated handle to memory that is
   mapped elsewhere would mean nothing.
@@ -131,10 +135,11 @@ through that.
 3. The exchange runs as in ADR-0013. The buffer is already out of the sender's reach, so another
    task of the same process cannot change it while the sender waits.
 4. **If the message is not received** because the endpoint closed, a moved buffer is mapped back
-   and is the sender's again; a copy is freed. If it is received, a *moved* buffer's handle is
-   removed from the sender's table. After a *copy*, the sender keeps its handle and its buffer.
+   and is the sender's again; a copy is freed. If it is received, a *move* removes every capability to
+   the buffer from the sender's table (§1). After a *copy*, the sender keeps its handles and its
+   buffer.
 5. **The receiver takes the buffer as itself.** The kernel first checks the receiver's message
-   pointer once more. Then it gives the buffer its new identity, maps it read-only, stores a new
+   pointer once more. Then it maps the buffer read-only, stores a new
    `READ` capability and writes the handle into the message. `len` is unchanged. `offset` is
    unchanged for a move and 0 for a copy, where the bytes now start.
 
@@ -311,8 +316,8 @@ without changing what the sender sees.
 
 ### Implementation Notes
 
-- `ferrous-cap`: `ObjectTable::renew(id)` bumps an object's generation in place. A generation that
-  would wrap cannot be renewed, and the transfer fails as in step 5.
+- `ferrous-cap`: `CapabilityTable` can remove every entry that names a given object, as `retain` does
+  for revoked ones. It is O(256).
 - `ferrous-ipc`: `BufferMode`, the window arithmetic, range checks and the ownership states, all
   pure.
 - `kernel/src/ipc/buffer.rs`: the table, and create, release, detach, reattach and accept.
@@ -332,9 +337,9 @@ without changing what the sender sees.
 **Security Implications:**
 - A process cannot read memory from before the buffer was created, change a buffer after sending
   it, or write to one it received.
-- It cannot use an old handle to reach a buffer that has moved on, because receiving a buffer changes
-  its generation. The kernel also checks that the caller is the owner. The two should never disagree,
-  because neither side can delegate a buffer.
+- It cannot use an old handle to reach a buffer that has moved on, because its capabilities are
+  removed when the buffer is received. The kernel also checks that the caller is the owner, and the
+  object's generation protects a slot that is reused.
 - `unmap_region` leaving stale TLB entries is an existing defect. Nothing unmaps memory of a running
   process yet, and buffers will be the first to, so it is fixed here.
 
@@ -369,7 +374,8 @@ and call).
 - [ ] Boot self-test (next free step), between tasks with their own address spaces:
   - 64 KiB moved: same bytes, same address, read-only, and gone from the sender;
   - a small copy from a non-zero offset, after which the sender still writes to its own;
-  - a derived handle that is dead after a move, also between two tasks of one process;
+  - a derived handle that is `EBADF` for every operation after a move, also between two tasks of one
+    process;
   - a copy that is refused once the `FrameAllocator` is revoked;
   - a new buffer is zeroed even when it reuses a dirty frame;
   - guard pages on both sides are unmapped;
