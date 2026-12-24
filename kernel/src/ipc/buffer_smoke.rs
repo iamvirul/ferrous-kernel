@@ -193,6 +193,13 @@ fn moving(frames: u64, client: &Party, server: &Party) {
         for old in [handle, spare] {
             assert_eq!(sys_cap_info(old), Err(SyscallError::BadHandle));
             assert_eq!(sys_buffer_address(old), Err(SyscallError::BadHandle));
+            assert_eq!(sys_buffer_release(old), Err(SyscallError::BadHandle));
+            let read = Rights::READ.bits().into();
+            assert_eq!(sys_cap_derive(old, read), Err(SyscallError::BadHandle));
+            for mode in [BufferMode::MOVE, BufferMode::COPY] {
+                let resent = send(endpoint(), &carrying(old, 0, 8, mode));
+                assert!(matches!(resent, Err(IpcError::Capability(_))));
+            }
         }
         assert!(!is_mapped(at), "the sender can no longer reach it");
         wait_for(task, TaskState::Exiting);
@@ -240,6 +247,12 @@ fn copying(client: &Party, server: &Party) {
     let past_the_end = carrying(handle, 8000, 200, BufferMode::COPY);
     let refused = send(endpoint(), &past_the_end);
     assert_eq!(refused, Err(BufferError::BadRange.into()));
+    // A system call would have rejected these; a kernel task's are not checked.
+    for len in [PAGE, PAGE + 1, 2 * PAGE] {
+        let refused = send(endpoint(), &carrying(handle, 0, len, BufferMode::COPY));
+        assert_eq!(refused, Err(BufferError::BadRange.into()), "{len} bytes");
+    }
+    assert_eq!(buffer_count(), 1, "a refused copy allocates nothing");
     sys_cap_revoke(frames).expect("give up the authority");
     let refused = send(endpoint(), &message);
     assert_eq!(refused, Err(BufferError::NoAuthority.into()));

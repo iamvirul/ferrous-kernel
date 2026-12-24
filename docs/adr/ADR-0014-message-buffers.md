@@ -374,8 +374,10 @@ and call).
 - [x] Boot self-test (next free step), between tasks with their own address spaces:
   - 64 KiB moved: same bytes, same address, read-only, and gone from the sender;
   - a small copy from a non-zero offset, after which the sender still writes to its own;
-  - a derived handle that is `EBADF` for every operation after a move, also between two tasks of one
-    process;
+  - a derived handle that is `EBADF` after a move for `sys_cap_info`, `sys_cap_derive`,
+    `sys_buffer_address`, `sys_buffer_release` and sending, also between two tasks of one process;
+  - a copy of a page or more, from a kernel task whose message no system call has validated, is
+    refused;
   - a copy that is refused once the `FrameAllocator` is revoked;
   - a new buffer is zeroed even when it reuses a dirty frame;
   - guard pages on both sides are unmapped;
@@ -430,7 +432,7 @@ and call).
   - `kernel/src/syscall/`: numbers 15–17, and `flags` on receive and call.
 
   Validated in QEMU in debug and release builds by boot checks 30.1–30.6 and ring-3 checks
-  71–81. All 29 mutants tried are caught. One, a copy that runs past a page boundary into the
+  71–81. All 30 mutants tried are caught. One, a copy that runs past a page boundary into the
   next physical frame, survived until 30.3 scattered the frames of the buffer.
 
   Not exercised by any test: running out of physical memory partway through creating or

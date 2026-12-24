@@ -574,9 +574,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Unregistering a process frees its buffers. `AddressSpace::destroy` frees
   the window's page tables.
 - Boot smoke test 30.1–30.6 moves and copies buffers between two address
-  spaces, and checks that no frame is lost on any failure path. In ring-3
-  checks 71–81, the test program and a server process exchange buffers.
-- 29 mutants, all caught. One, a copy that ran past a page boundary into
+  spaces. It checks that no frame is lost when the endpoint closes, the
+  buffer is not wanted, or it cannot be delivered. In ring-3 checks 71–81,
+  the test program and a server process exchange buffers. Running out of
+  physical memory while creating or receiving a buffer is not tested.
+- 30 mutants, all caught. One, a copy that ran past a page boundary into
   whatever frame came next, survived until the test scattered the frames.
 
 #### Documentation and Tooling

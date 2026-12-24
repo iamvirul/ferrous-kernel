@@ -359,13 +359,21 @@ fn insert_new(
     table.insert(buffer).map_err(BufferError::from)
 }
 
-/// Copy `range` of buffer `source`, less than a page, to the start of a new
-/// one-page buffer that is in transit.
+/// Copy `range` of buffer `source` to the start of a new one-page buffer that
+/// is in transit. The caller has checked that `range` lies within `source`.
+///
+/// # Errors
+///
+/// [`BufferError::BadRange`] for a page or more. System calls reject that
+/// earlier, but kernel tasks send messages nothing has validated.
 fn copy_range(
     source: ObjectId,
     range: BufferRef,
     authority: NodeId,
 ) -> Result<ObjectId, BufferError> {
+    if range.len as usize >= BUFFER_PAGE_SIZE {
+        return Err(BufferError::BadRange);
+    }
     let mut table = BUFFERS.lock();
     let copy = insert_new(&mut table, 1, Custody::InTransit { from: None }, authority)?;
     let to = table.get(copy).expect("just inserted").frames[0].start_address();
@@ -378,7 +386,7 @@ fn copy_range(
         let page = from[at / BUFFER_PAGE_SIZE].start_address();
         // SAFETY: the caller checked that the range lies within the source,
         // so `page + within .. + count` is inside one of its frames. The
-        // total is less than a page, so the destination stays inside the
+        // total is less than a page, checked above, so the destination stays inside the
         // copy's only frame. The two frames belong to different buffers, and
         // both are identity-mapped.
         unsafe {
