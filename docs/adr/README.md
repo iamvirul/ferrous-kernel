@@ -94,7 +94,7 @@ ADRs have the following statuses:
 | ADR-0011 | [Capability System Calls and the Process Registry](ADR-0011-capability-syscalls-and-process-registry.md) | Accepted | 2026-12-09 |
 | ADR-0012 | [Initial Capability Space for Processes](ADR-0012-initial-capability-space.md) | Accepted | 2026-12-22 |
 | ADR-0013 | [Synchronous Send, Receive and Call](ADR-0013-synchronous-send-receive-call.md) | Accepted | 2026-12-22 |
-| ADR-0014 | [Message Buffers](ADR-0014-message-buffers.md) | Proposed | 2026-12-23 |
+| ADR-0014 | [Message Buffers](ADR-0014-message-buffers.md) | Accepted | 2026-12-23 |
 
 ---
 

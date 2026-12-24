@@ -556,6 +556,29 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - 34 mutants, all caught. One that brought back the lost wake-up survived
   3000 calls, which is why 29.6 forces the timing.
 
+#### Phase 2.4.3 - Message Buffers (ADR-0014)
+- New syscalls: `sys_buffer_create` (15), `sys_buffer_address` (16) and
+  `sys_buffer_release` (17). Creating needs `FrameAllocator`, so all of
+  init's manifest is now enforced. New errno `ENOMEM`.
+- A message can carry a buffer of up to 64 KiB. It *moves*: it is unmapped
+  from the sender and mapped read-only in the receiver, without a copy.
+  With `buffer_mode = 1`, a range of less than a page is copied instead and
+  the sender keeps its buffer.
+- **ABI change:** `sys_ipc_receive` and `sys_ipc_call` take a last argument
+  `flags`. Bit 0 accepts a buffer; without it, one that arrives is freed.
+  Byte 26 of `Message` is now `buffer_mode`.
+- Buffers have fixed addresses in a window that nothing else can be mapped
+  in, with guard pages on both sides. They are cleared when created.
+- Moving a buffer removes every capability to it from its sender. If a
+  message is not received, its buffer returns to the sender as it was.
+- Unregistering a process frees its buffers. `AddressSpace::destroy` frees
+  the window's page tables.
+- Boot smoke test 30.1–30.6 moves and copies buffers between two address
+  spaces, and checks that no frame is lost on any failure path. In ring-3
+  checks 71–81, the test program and a server process exchange buffers.
+- 29 mutants, all caught. One, a copy that ran past a page boundary into
+  whatever frame came next, survived until the test scattered the frames.
+
 #### Documentation and Tooling
 - README badges: CI, Release, CodeQL, latest release version, license,
   Rust language, and architecture
@@ -566,6 +589,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   v0.1.0 completion status
 
 ### Fixed
+
+#### Phase 2.4.3 - Stale translations after unmapping
+- Unmapping a page did not flush the TLB, so memory of the active address
+  space stayed reachable after `unmap_region` had unmapped and freed it.
+  Nothing had unmapped memory of a running process before. The rollback of
+  a failed `map_region` had the same gap.
 
 #### Phase 2.4.2 - Ring-3 address space across a context switch
 - The ring-3 test program's page tables were loaded without telling the

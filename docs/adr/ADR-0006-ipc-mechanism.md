@@ -121,7 +121,7 @@ pub struct Message {
     pub reserved: u64,        //  16: must be 0; for the Phase 3 trace id
     pub word_count: u8,       //  24: 0..=6
     pub cap_count: u8,        //  25: 0..=4
-    pub _pad: [u8; 6],        //  26: must be 0
+    pub _pad: [u8; 6],        //  26: must be 0 (byte 26 is `buffer_mode` since ADR-0014)
     pub words: [u64; 6],      //  32: inline data, 48 bytes
     pub caps: [u64; 4],       //  80: capability handles
     pub buffer: BufferRef,    // 112: { handle: u64, offset: u32, len: u32 }

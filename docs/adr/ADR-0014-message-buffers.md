@@ -1,6 +1,6 @@
 # ADR-0014: Message Buffers
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Date:** 2026-12-23  
 **Deciders:** iamvirul  
 **Tags:** phase-2, ipc, memory, capabilities, syscalls
@@ -365,13 +365,13 @@ and call).
 
 ## Implementation Plan
 
-- [ ] `ferrous-ipc`: window addresses, sizes, ranges, modes and ownership transitions, host-tested.
-- [ ] Address space: window mapping, the reserved range, TLB flushes, table cleanup in `destroy`.
-- [ ] `kernel::ipc::buffer`, and its use in send, receive, call, reply and process teardown.
-- [ ] Syscalls 15–17, `flags` on 12 and 13, and `ENOMEM`.
-- [ ] Update the ring-3 program's existing receives and calls to pass `flags = 0`. Several leave an
+- [x] `ferrous-ipc`: window addresses, sizes, ranges, modes and ownership transitions, host-tested.
+- [x] Address space: window mapping, the reserved range, TLB flushes, table cleanup in `destroy`.
+- [x] `kernel::ipc::buffer`, and its use in send, receive, call, reply and process teardown.
+- [x] Syscalls 15–17, `flags` on 12 and 13, and `ENOMEM`.
+- [x] Update the ring-3 program's existing receives and calls to pass `flags = 0`. Several leave an
   old value in that register today, which would now be `EINVAL`.
-- [ ] Boot self-test (next free step), between tasks with their own address spaces:
+- [x] Boot self-test (next free step), between tasks with their own address spaces:
   - 64 KiB moved: same bytes, same address, read-only, and gone from the sender;
   - a small copy from a non-zero offset, after which the sender still writes to its own;
   - a derived handle that is `EBADF` for every operation after a move, also between two tasks of one
@@ -382,9 +382,9 @@ and call).
   - a closed endpoint gives the buffer back;
   - an unaccepted buffer, a full receiver, a message pointer that has become invalid and an exiting
     owner leak no frame.
-- [ ] Ring-3 test program: create, fill, call with a buffer, lose access to it, and release the one in
+- [x] Ring-3 test program: create, fill, call with a buffer, lose access to it, and release the one in
   the reply.
-- [ ] Docs: `IPC_ARCHITECTURE.md`, the init manifest, ADR-0005, 0006, 0007 and 0013, ROADMAP,
+- [x] Docs: `IPC_ARCHITECTURE.md`, the init manifest, ADR-0005, 0006, 0007 and 0013, ROADMAP,
   CHANGELOG.
 
 ---
@@ -421,6 +421,20 @@ and call).
 ## Status History
 
 - 2026-12-23: Created (Status: Proposed)
+- 2026-12-24: Accepted (PR #189). Implemented in:
+  - `ferrous-ipc`: `buffer` (window addresses, modes, owners, custody) and the message's
+    `buffer_mode`;
+  - `ferrous-cap`: `CapabilityTable::remove_object`;
+  - `kernel/src/ipc/buffer.rs`: creation, custody in transit, delivery and release;
+  - `kernel/src/memory/`: mapping in the buffer window, and the TLB flush on unmap;
+  - `kernel/src/syscall/`: numbers 15–17, and `flags` on receive and call.
+
+  Validated in QEMU in debug and release builds by boot checks 30.1–30.6 and ring-3 checks
+  71–81. All 29 mutants tried are caught. One, a copy that runs past a page boundary into the
+  next physical frame, survived until 30.3 scattered the frames of the buffer.
+
+  Not exercised by any test: running out of physical memory partway through creating or
+  receiving a buffer.
 
 ---
 
@@ -433,5 +447,5 @@ and call).
 ## Approval
 
 - **Proposed by:** iamvirul on 2026-12-23
-- **Accepted by:** —
+- **Accepted by:** iamvirul on 2026-12-24 (PR #189)
 - **Reviewed by:** —
