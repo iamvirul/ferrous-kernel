@@ -1937,6 +1937,13 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
             serial_write_str("\r\n[...] Program smoke test (Phase 2.5.2)\r\n");
             ferrous_kernel::task::program_smoke_test();
             serial_write_str("[OK] Program smoke test complete\r\n");
+
+            // Phase 2.5.1 — init, the first program. It starts the others, and
+            // the machine halts when it ends (ADR-0003 §6). The boot task has
+            // nothing left to do.
+            ferrous_kernel::task::program::start_init();
+            serial_write_str("Boot complete\r\n");
+            ferrous_kernel::sched::scheduler::exit_current();
         }
         Err(_) => {
             serial_write_str("[SKIP] Address space smoke test: memory map parse failed\r\n");

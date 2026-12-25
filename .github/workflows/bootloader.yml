@@ -258,10 +258,12 @@ jobs:
             "[OK] 16.1) ELF loader tests passed"
             "[OK] ELF loader smoke test complete"
 
-            # The last line of the boot: every self-test before it passed,
-            # because a failed one panics. scripts/verify-boot.sh lists them.
+            # Every self-test before these passed, because a failed one
+            # panics (scripts/verify-boot.sh lists them), and init ended as it
+            # should.
             "[OK] Program smoke test complete"
-            "Kernel halting. Exception handlers active"
+            "init has shut the system down"
+            "system halted"
           )
 
           FAILED=0

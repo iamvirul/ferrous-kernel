@@ -1,9 +1,9 @@
 # Programs that run on Ferrous (ADR-0003 §7). A workspace of its own, because
 # they are built for another target than the kernel. The kernel's build script
-# builds it; to do so by hand, run `cargo build --release` in this directory
-# with a nightly toolchain.
+# builds it: first the programs that init starts, and then init, which contains
+# them (see kernel/build.rs).
 [workspace]
-members = ["probe"]
+members = ["init", "worker", "crasher", "probe"]
 resolver = "2"
 
 [workspace.package]
