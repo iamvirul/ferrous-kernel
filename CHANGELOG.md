@@ -578,7 +578,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   buffer is not wanted, or it cannot be delivered. In ring-3 checks 71–81,
   the test program and a server process exchange buffers. Running out of
   physical memory while creating or receiving a buffer is not tested.
-- 30 mutants, all caught. One, a copy that ran past a page boundary into
+- 32 mutants, all caught. One, a copy that ran past a page boundary into
   whatever frame came next, survived until the test scattered the frames.
 
 #### Documentation and Tooling
