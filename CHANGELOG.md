@@ -589,8 +589,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   capability. The kernel stamps it on every message sent with it, so a
   server knows its clients and they cannot pose as each other. Only a holder
   of `READ` can set one, and only once.
-- Receivers opt in with bit 1 of `flags`, and get every capability and the
-  buffer of a message, or nothing.
+- Receivers opt in to capabilities with bit 1 of `flags`; buffers still need
+  bit 0. What a receiver does not accept is dropped, and of what it accepts
+  it gets everything or, with an error, nothing.
 - Revoking an endpoint capability ends the wait of every task queued with it
   (`EBADF`). Before, a revoked receiver still got one more message. A call
   that was received is still answered.
@@ -599,7 +600,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A process's capability table grows from 8 to 12 KiB.
 - `Exchange` owns the messages in it and returns one that is not received,
   so nothing a message carries can be stored or released twice.
-- Boot smoke test 31.1–31.7 runs #83's scenario and every failure path
+- Boot smoke test 31.1–31.7 runs #83's scenario and the failure paths
   between three processes. In ring-3 checks 82–90, the test program lends a
   capability to a server and uses the one it gets back.
 - 30 mutants, all caught. A full derivation tree during a send is not tested.
