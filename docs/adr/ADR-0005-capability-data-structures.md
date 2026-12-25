@@ -132,7 +132,9 @@ on the object type:
   never derived.
 - Meanings for kinds that are not implemented yet (endpoints, memory regions, IRQs) are
   provisional, and the ADR that implements each kind finalizes them
-  ([ADR-0006](ADR-0006-ipc-mechanism.md) did so for endpoints). The bit positions do
+  ([ADR-0006](ADR-0006-ipc-mechanism.md) did so for endpoints, and
+  [ADR-0014](ADR-0014-message-buffers.md) for `READ` and `WRITE` on memory regions, where `WRITE`
+  also allows sending). The bit positions do
   not move.
 - Why one mask rather than per-type rights types: derivation (`new ⊆ old`) and
   `cap_info` stay uniform, and the syscall ABI needs one `u32` anyway. Typed helpers such

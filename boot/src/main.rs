@@ -1892,6 +1892,11 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
             ferrous_kernel::ipc::exchange_smoke_test();
             serial_write_str("[OK] IPC exchange smoke test complete\r\n");
 
+            // Phase 2.4.3 — message buffers (ADR-0014).
+            serial_write_str("\r\n[...] Message buffer smoke test (Phase 2.4.3)\r\n");
+            ferrous_kernel::ipc::buffer_smoke_test();
+            serial_write_str("[OK] Message buffer smoke test complete\r\n");
+
             // ---------------------------------------------------------------
             // Step 17: Kernel / User Mode Transition smoke test (Phase 2.1.4)
             //
@@ -2467,7 +2472,7 @@ global_asm!(
     "test rax, rax",
     "mov edi, 45",
     "jnz 80f",
-    // Send, receive, call and reply (ADR-0013). A kernel task serves the
+    // Send, receive, call and reply (ADR-0013). A server process has the
     // endpoint {echo} and answers with label + 1, word 0 doubled, and
     // the number of messages it has received in word 1. Each call switches
     // this program out and back in. Two messages on the
@@ -2479,6 +2484,7 @@ global_asm!(
     "rep stosq",
     // 54. ipc_call with the null handle → -EBADF
     "mov eax, {ipc_call}",
+    "xor r10d, r10d",
     "xor edi, edi",
     "mov rsi, rsp",
     "lea rdx, [rsp + 128]",
@@ -2502,6 +2508,7 @@ global_asm!(
     "jne 80f",
     // 66. ipc_call through it → -EACCES
     "mov eax, {ipc_call}",
+    "xor r10d, r10d",
     "mov rdi, r14",
     "mov rsi, rsp",
     "lea rdx, [rsp + 128]",
@@ -2516,6 +2523,7 @@ global_asm!(
     "syscall",
     "mov rdi, rax",
     "mov eax, {ipc_receive}",
+    "xor edx, edx",
     "mov rsi, rsp",
     "syscall",
     "cmp rax, {eacces}",
@@ -2523,6 +2531,7 @@ global_asm!(
     "jne 80f",
     // 56. ipc_call with a kernel address as the message → -EFAULT
     "mov eax, {ipc_call}",
+    "xor r10d, r10d",
     "mov edi, {echo}",
     "mov rsi, {kernel_high}",
     "lea rdx, [rsp + 128]",
@@ -2533,6 +2542,7 @@ global_asm!(
     // 57. ipc_call with a read-only reply buffer (the code page) → -EFAULT.
     //     Nothing may be sent: check 61 is the first message the server gets.
     "mov eax, {ipc_call}",
+    "xor r10d, r10d",
     "mov edi, {echo}",
     "mov rsi, rsp",
     "lea rdx, [rip + __user_smoke_start]",
@@ -2574,6 +2584,7 @@ global_asm!(
     "mov byte ptr [rsp + 24], 1",
     "mov qword ptr [rsp + 32], 21",
     "mov eax, {ipc_call}",
+    "xor r10d, r10d",
     "mov edi, {echo}",
     "mov rsi, rsp",
     "lea rdx, [rsp + 128]",
@@ -2589,6 +2600,7 @@ global_asm!(
     "jne 80f",
     // 62. call again with the reply as both message and buffer → 43, 84, second
     "mov eax, {ipc_call}",
+    "xor r10d, r10d",
     "mov edi, {echo}",
     "lea rsi, [rsp + 128]",
     "lea rdx, [rsp + 128]",
@@ -2607,6 +2619,7 @@ global_asm!(
     "mov qword ptr [rsp + 32], -1",
     "shl qword ptr [rsp + 32], 63",
     "mov eax, {ipc_call}",
+    "xor r10d, r10d",
     "mov edi, {echo}",
     "mov rsi, rsp",
     "lea rdx, [rsp + 128]",
@@ -2620,6 +2633,114 @@ global_asm!(
     "jne 80f",
     "cmp qword ptr [rsp + 168], 3",
     "jne 80f",
+    // Message buffers (ADR-0014).
+    // 71. buffer_create with a capability of another type → -EACCES
+    "mov eax, {buffer_create}",
+    "mov edi, {self_cap}",
+    "mov esi, 8",
+    "syscall",
+    "cmp rax, {eacces}",
+    "mov edi, 71",
+    "jne 80f",
+    // 72. buffer_create(frames, 64 KiB) → handle. R15 holds it.
+    "mov eax, {buffer_create}",
+    "mov edi, {frames}",
+    "mov esi, {buffer_max}",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 72",
+    "js 80f",
+    "mov r15, rax",
+    // 73. buffer_address → where it is mapped. RBX holds it.
+    "mov eax, {buffer_address}",
+    "mov rdi, r15",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 73",
+    "js 80f",
+    "mov rbx, rax",
+    // 74. it is zeroed to its last byte, and writable
+    "mov rax, [rbx]",
+    "or rax, [rbx + {buffer_max} - 8]",
+    "mov edi, 74",
+    "jnz 80f",
+    "mov qword ptr [rbx + {buffer_max} - 8], 41",
+    // 75. ipc_call with an unknown flag → -EINVAL, and nothing is sent
+    "mov [rsp + 112], r15",
+    "mov dword ptr [rsp + 120], {buffer_max} - 8",
+    "mov dword ptr [rsp + 124], 8",
+    "mov eax, {ipc_call}",
+    "mov r10d, 2",
+    "mov edi, {echo}",
+    "mov rsi, rsp",
+    "lea rdx, [rsp + 128]",
+    "syscall",
+    "cmp rax, {einval}",
+    "mov edi, 75",
+    "jne 80f",
+    // 76. ipc_call moving the buffer, accepting one back → 0. R14 holds the
+    //     new one.
+    "mov eax, {ipc_call}",
+    "mov r10d, {accept_buffer}",
+    "mov edi, {echo}",
+    "mov rsi, rsp",
+    "lea rdx, [rsp + 128]",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 76",
+    "jnz 80f",
+    "mov r14, [rsp + 240]",
+    "test r14, r14",
+    "jz 80f",
+    // 77. the buffer that was sent is gone → -EBADF
+    "mov eax, {buffer_address}",
+    "mov rdi, r15",
+    "syscall",
+    "cmp rax, {ebadf}",
+    "mov edi, 77",
+    "jne 80f",
+    // 78. the one that came back holds the number plus one
+    "mov eax, {buffer_address}",
+    "mov rdi, r14",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 78",
+    "js 80f",
+    "cmp qword ptr [rax], 42",
+    "jne 80f",
+    // 79. a received buffer cannot be sent on → -EACCES
+    "mov [rsp + 112], r14",
+    "mov dword ptr [rsp + 120], 0",
+    "mov eax, {ipc_send}",
+    "mov edi, {echo}",
+    "mov rsi, rsp",
+    "syscall",
+    "cmp rax, {eacces}",
+    "mov edi, 79",
+    "jne 80f",
+    // 80. buffer_release → 0, and again → -EBADF
+    "mov eax, {buffer_release}",
+    "mov rdi, r14",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 80",
+    "jnz 80f",
+    "mov eax, {buffer_release}",
+    "mov rdi, r14",
+    "syscall",
+    "cmp rax, {ebadf}",
+    "mov edi, 80",
+    "jne 80f",
+    // 81. one more buffer, left for sys_exit to free
+    "mov eax, {buffer_create}",
+    "mov edi, {frames}",
+    "mov esi, 1",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 81",
+    "js 80f",
+    "mov qword ptr [rsp + 112], 0",
+    "mov qword ptr [rsp + 120], 0",
     // 63. a plain ipc_send → 0. The server then calls this program.
     "mov eax, {ipc_send}",
     "mov edi, {echo}",
@@ -2630,6 +2751,7 @@ global_asm!(
     "jnz 80f",
     // 70. ipc_receive: take that call, and never answer it
     "mov eax, {ipc_receive}",
+    "xor edx, edx",
     "mov edi, {echo}",
     "mov rsi, rsp",
     "syscall",
@@ -2647,6 +2769,7 @@ global_asm!(
     "jnz 80f",
     // 65. ipc_receive on it → -EPIPE
     "mov eax, {ipc_receive}",
+    "xor edx, edx",
     "mov edi, {echo}",
     "mov rsi, rsp",
     "syscall",
@@ -2709,6 +2832,12 @@ global_asm!(
     ipc_receive = const ferrous_syscall::SyscallNumber::IpcReceive as u64,
     ipc_call = const ferrous_syscall::SyscallNumber::IpcCall as u64,
     ipc_reply = const ferrous_syscall::SyscallNumber::IpcReply as u64,
+    buffer_create = const ferrous_syscall::SyscallNumber::BufferCreate as u64,
+    buffer_address = const ferrous_syscall::SyscallNumber::BufferAddress as u64,
+    buffer_release = const ferrous_syscall::SyscallNumber::BufferRelease as u64,
+    accept_buffer = const ferrous_syscall::IPC_ACCEPT_BUFFER,
+    buffer_max = const 65536u32,
+    frames = const ferrous_syscall::INIT_FRAMES_HANDLE,
     unanswered = const ferrous_kernel::ipc::UNANSWERED_CALL,
     self_cap = const ferrous_syscall::SELF_HANDLE,
     log_cap = const ferrous_syscall::INIT_LOG_HANDLE,
@@ -2906,7 +3035,7 @@ unsafe fn kernel_user_mode_smoke_test() {
     // Step 18.2 — Run the program as init, with a child process as its
     // delegation target. Init holds what `create_init` gave it (ADR-0012);
     // the only
-    // thing the harness adds is a kernel task serving one of its endpoints.
+    // thing the harness adds is a server process on one of its endpoints.
     {
         use ferrous_kernel::sched::scheduler::{set_owner, BOOT_TASK};
         use ferrous_kernel::task::registry;

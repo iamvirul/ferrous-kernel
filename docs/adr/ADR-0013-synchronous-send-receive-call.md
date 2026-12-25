@@ -134,6 +134,9 @@ reply too early.
 | 13 | `sys_ipc_call` | `endpoint, message: *const, reply: *mut` | `WRITE` |
 | 14 | `sys_ipc_reply` | `message: *const` | a pending call (§3) |
 
+*Since [ADR-0014](ADR-0014-message-buffers.md), receive and call take a last argument `flags`, and
+messages may carry a buffer.*
+
 All return `0` on success. Pointers name one 128-byte `Message` (ADR-0006 §3), with no
 alignment requirement.
 

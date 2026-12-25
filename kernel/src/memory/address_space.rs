@@ -45,6 +45,7 @@ use super::{
     frame_allocator,
     paging::{
         entry::{flags, PageTableEntry},
+        invlpg,
         table::PageTable,
         FrameAllocate, MapError, VirtualAddress,
     },
@@ -52,6 +53,7 @@ use super::{
 use crate::memory::frame_allocator::PhysFrame;
 // Upper bound (exclusive) of user virtual addresses; owned by the syscall ABI
 // so the kernel and its user-pointer validation share one definition.
+use ferrous_ipc::{is_buffer_window, BUFFER_WINDOW};
 use ferrous_syscall::USER_SPACE_END;
 
 // ---------------------------------------------------------------------------
@@ -153,6 +155,9 @@ pub enum RegionMapError {
     NotUserSpace,
     /// The region base or size is not 4 KiB-aligned.
     Misaligned,
+    /// The region touches the window reserved for message buffers
+    /// (ADR-0014 §3).
+    Reserved,
     /// The region overlaps an existing region in this address space.
     Overlap,
     /// The region list is full ([`MAX_REGIONS_PER_SPACE`] reached).
@@ -320,7 +325,7 @@ impl UnmapResult {
 ///
 /// # Safety
 ///
-/// Identity mapping (VA == PA) must hold.
+/// Identity mapping (VA == PA) must hold. CPL 0.
 unsafe fn unmap_4k_from(pml4_phys: u64, virt: VirtualAddress) -> UnmapResult {
     let mut r = UnmapResult::none();
 
@@ -375,6 +380,9 @@ unsafe fn unmap_4k_from(pml4_phys: u64, virt: VirtualAddress) -> UnmapResult {
         }
     }
 
+    // Before the caller frees anything: the CPU may still have the old
+    // translation, or cached the tables it went through.
+    flush_if_active(pml4_phys, virt);
     r
 }
 
@@ -507,6 +515,124 @@ unsafe fn every_level_has(pml4_phys: u64, virt: VirtualAddress, required: u64) -
     allows(*pt.entry(virt.pt_index()))
 }
 
+/// Discard the CPU's cached translation of `virt` if `pml4_phys` is the
+/// active root. Loading CR3 discards those of every other address space.
+///
+/// # Safety
+///
+/// CPL 0.
+unsafe fn flush_if_active(pml4_phys: u64, virt: VirtualAddress) {
+    if pml4_phys == active_pml4_phys() {
+        invlpg(virt.as_u64());
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The message-buffer window (ADR-0014 §3)
+// ---------------------------------------------------------------------------
+
+/// What the owner of a buffer page may do with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowAccess {
+    /// Received buffers.
+    ReadOnly,
+    /// Buffers the process created.
+    ReadWrite,
+}
+
+/// Map `phys` at `virt`, inside the buffer window of the address space
+/// rooted at `pml4_phys`. Unlike a region, the frame belongs to the caller.
+///
+/// # Errors
+///
+/// [`MapError::OutOfMemory`] if a page table is needed and none is free. The
+/// tables are kept once they exist, so mapping a page that was mapped before
+/// cannot fail this way.
+///
+/// # Safety
+///
+/// - `pml4_phys` must be the root of a live address space, and identity
+///   mapping must hold for its page tables.
+/// - `phys` must be a frame that may be exposed to that address space.
+/// - Interrupts must be disabled.
+pub unsafe fn map_window_page(
+    pml4_phys: u64,
+    virt: VirtualAddress,
+    phys: u64,
+    access: WindowAccess,
+) -> Result<(), MapError> {
+    debug_assert!(is_buffer_window(virt.as_u64(), virt.as_u64() + 1));
+    let writable = match access {
+        WindowAccess::ReadOnly => 0,
+        WindowAccess::ReadWrite => flags::WRITABLE,
+    };
+    let entry_flags = flags::PRESENT | flags::USER_ACCESSIBLE | writable;
+    // The page was not present, so there is no translation to discard.
+    map_4k_into(pml4_phys, virt, phys, entry_flags, &mut GlobalFrameAlloc)
+}
+
+/// Unmap the page at `virt`, inside the buffer window. Neither its frame nor
+/// any page table is freed. Does nothing if it is not mapped.
+///
+/// # Safety
+///
+/// As [`map_window_page`].
+pub unsafe fn unmap_window_page(pml4_phys: u64, virt: VirtualAddress) {
+    debug_assert!(is_buffer_window(virt.as_u64(), virt.as_u64() + 1));
+    let mut table = pml4_phys;
+    for index in [virt.pml4_index(), virt.pdpt_index(), virt.pd_index()] {
+        let entry = *(*(table as *const PageTable)).entry(index);
+        if !entry.is_present() {
+            return;
+        }
+        table = entry.phys_addr();
+    }
+    *(*(table as *mut PageTable)).entry_mut(virt.pt_index()) = PageTableEntry::new(0, 0);
+    flush_if_active(pml4_phys, virt);
+}
+
+/// Free the page tables under the buffer window. They are kept while the
+/// address space lives, so only `destroy` calls this.
+///
+/// # Safety
+///
+/// As [`map_window_page`], and no page of the window may be mapped.
+unsafe fn free_window_tables(pml4_phys: u64) {
+    let window = VirtualAddress::try_new(BUFFER_WINDOW).expect("canonical");
+    let pml4 = &mut *(pml4_phys as *mut PageTable);
+    // Nothing else can be under this PML4 entry except regions next to the
+    // window, and `destroy` has freed those with their tables.
+    let pdpt = core::mem::replace(
+        pml4.entry_mut(window.pml4_index()),
+        PageTableEntry::new(0, 0),
+    );
+    free_table_tree(pdpt, 3);
+}
+
+/// Free the table that `entry` points to, and `levels - 1` levels of tables
+/// below it. Leaf entries must not be present.
+///
+/// # Safety
+///
+/// As [`free_window_tables`].
+unsafe fn free_table_tree(entry: PageTableEntry, levels: u32) {
+    if !entry.is_present() {
+        return;
+    }
+    let table = &*(entry.phys_addr() as *const PageTable);
+    for index in 0..512 {
+        let below = *table.entry(index);
+        if levels > 1 {
+            free_table_tree(below, levels - 1);
+        } else {
+            debug_assert!(!below.is_present(), "a buffer is still mapped");
+        }
+    }
+    if let Some(frame) = PhysFrame::from_addr(entry.phys_addr()) {
+        frame_allocator::deallocate(frame);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // AddressSpace
 // ---------------------------------------------------------------------------
@@ -610,6 +736,7 @@ impl AddressSpace {
     ///
     /// - [`RegionMapError::NotUserSpace`] — region is outside user-space.
     /// - [`RegionMapError::Misaligned`] — base or size not 4 KiB-aligned.
+    /// - [`RegionMapError::Reserved`] — region touches the buffer window.
     /// - [`RegionMapError::Overlap`] — region overlaps an existing region.
     /// - [`RegionMapError::RegionListFull`] — `MAX_REGIONS_PER_SPACE` reached.
     /// - [`RegionMapError::PageTableAlloc`] — physical memory exhausted.
@@ -635,6 +762,10 @@ impl AddressSpace {
         // Validate alignment.
         if base % PAGE_SIZE as u64 != 0 || region.size == 0 || region.size % PAGE_SIZE != 0 {
             return Err(RegionMapError::Misaligned);
+        }
+
+        if is_buffer_window(base, base + region.size as u64) {
+            return Err(RegionMapError::Reserved);
         }
 
         // Check capacity.
@@ -760,8 +891,8 @@ impl AddressSpace {
     // Teardown
     // -----------------------------------------------------------------------
 
-    /// Unmap all user regions, free all mapped frames, and free the PML4
-    /// frame itself.
+    /// Unmap all user regions, free all mapped frames and the page tables of
+    /// the buffer window, and free the PML4 frame itself.
     ///
     /// After `destroy`, this `AddressSpace` must not be used (including
     /// `switch_to`).
@@ -777,6 +908,8 @@ impl AddressSpace {
     /// # Safety
     ///
     /// - None of the regions may be currently executing.
+    /// - No message buffer may be mapped any more: unregister the process
+    ///   first (ADR-0014 §6).
     /// - Must be called single-threaded with interrupts disabled.
     /// - Must not call `switch_to` after `destroy`.
     pub unsafe fn destroy(&mut self) {
@@ -792,6 +925,7 @@ impl AddressSpace {
             }
             self.region_count -= 1;
         }
+        free_window_tables(self.pml4_frame.start_address());
         // Free the PML4 frame itself.
         frame_allocator::deallocate(self.pml4_frame);
     }

@@ -121,7 +121,8 @@ pub struct Message {
     pub reserved: u64,        //  16: must be 0; for the Phase 3 trace id
     pub word_count: u8,       //  24: 0..=6
     pub cap_count: u8,        //  25: 0..=4
-    pub _pad: [u8; 6],        //  26: must be 0
+    pub buffer_mode: u8,      //  26: 0 move, 1 copy; 0 without a buffer (padding until ADR-0014)
+    pub _pad: [u8; 5],        //  27: must be 0
     pub words: [u64; 6],      //  32: inline data, 48 bytes
     pub caps: [u64; 4],       //  80: capability handles
     pub buffer: BufferRef,    // 112: { handle: u64, offset: u32, len: u32 }
@@ -131,7 +132,8 @@ pub struct Message {
 - **The layout is ABI.** Compile-time assertions pin the size and every offset.
 - **`validate()` rejects, never repairs,** as in ADR-0011. An over-long count, a non-zero
   `badge`, `reserved` or padding byte, or a non-zero word or capability slot beyond its count
-  is `EINVAL`. The last rule keeps a sender from leaking stale data by accident.
+  is `EINVAL`. The last rule keeps a sender from leaking stale data by accident. The rules for
+  `buffer_mode` and `buffer` are in ADR-0014.
 - **`badge`** will tell a receiver who sent the message, in a way the sender cannot forge. It
   is in the layout now because adding it later would break the ABI. #83 decides its value; it
   is 0 until then.

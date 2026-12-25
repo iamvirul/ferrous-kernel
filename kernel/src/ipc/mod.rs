@@ -1,4 +1,4 @@
-//! Kernel IPC layer (ADR-0006, ADR-0013).
+//! Kernel IPC layer (ADR-0006, ADR-0013, ADR-0014).
 //!
 //! The pure types live in `ferrous-ipc`. This module holds the system-wide
 //! endpoint table and message slots, and turns their decisions into
@@ -27,9 +27,13 @@
 //! The IPC lock is taken with no capability or registry lock held, and
 //! released before the scheduler or a capability space is called.
 
+pub mod buffer;
+mod buffer_smoke;
 mod exchange_smoke;
 mod smoke;
 
+pub use buffer::BufferError;
+pub use buffer_smoke::smoke_test as buffer_smoke_test;
 pub use exchange_smoke::{smoke_test as exchange_smoke_test, start_echo_server, UNANSWERED_CALL};
 pub use ferrous_ipc::{
     BufferRef, Channel, ChannelSide, Endpoint, EndpointError, EndpointState, Message, MESSAGE_SIZE,
@@ -82,10 +86,18 @@ pub enum IpcError {
     Closed,
     /// There is no call to reply to.
     NoCaller,
+    /// The message's buffer cannot be sent or received.
+    Buffer(BufferError),
     /// [`MAX_ENDPOINTS`] exist already.
     TableFull,
     /// The capability to the endpoint could not be stored.
     Capability(CapError),
+}
+
+impl From<BufferError> for IpcError {
+    fn from(error: BufferError) -> Self {
+        IpcError::Buffer(error)
+    }
 }
 
 impl From<EndpointError> for IpcError {
@@ -106,32 +118,82 @@ impl From<ObjectTableFull> for IpcError {
     }
 }
 
-/// Send `message` to endpoint `id`. Blocks until a receiver takes it.
+/// Send `message` to endpoint `id`. Blocks until a receiver takes it. A
+/// buffer in it moves to the receiver, or stays if this fails.
 ///
 /// # Errors
 ///
-/// [`IpcError::Closed`] if the endpoint is or becomes closed.
+/// [`IpcError::Closed`] if the endpoint is or becomes closed, or
+/// [`IpcError::Buffer`] or [`IpcError::Capability`] for the buffer.
 pub fn send(id: ObjectId, message: &Message) -> Result<(), IpcError> {
-    match send_and_wait(id, message, false)? {
-        None | Some(Outcome::Sent) => Ok(()),
-        Some(Outcome::Closed) => Err(IpcError::Closed),
-        Some(Outcome::Message(_)) => unreachable!("a plain send was answered"),
+    let mut message = *message;
+    let taken = buffer::take_for_sending(&mut message)?;
+    let result = match send_and_wait(id, &message, false) {
+        Ok(None | Some(Outcome::Sent)) => return Ok(()),
+        Ok(Some(Outcome::Closed)) => Err(IpcError::Closed),
+        Ok(Some(Outcome::Message(_))) => unreachable!("a plain send was answered"),
+        Err(error) => Err(error),
+    };
+    if let Some(taken) = taken {
+        buffer::give_back(taken);
     }
+    result
 }
 
 /// Send `message` to endpoint `id` and wait for the answer of the task that
-/// receives it.
+/// receives it. Buffers are not accepted; see [`call_with`].
+///
+/// # Errors
+///
+/// As [`call_with`].
+pub fn call(id: ObjectId, message: &Message) -> Result<Message, IpcError> {
+    call_with(id, message, false, || true)
+}
+
+/// [`call`], accepting a buffer in the answer if `accept_buffer`. `ready`
+/// says, once the answer is there, whether the caller can still take it.
 ///
 /// # Errors
 ///
 /// [`IpcError::Closed`] if the endpoint is or becomes closed, or if the
 /// receiver receives again or ends without answering.
-pub fn call(id: ObjectId, message: &Message) -> Result<Message, IpcError> {
-    match send_and_wait(id, message, true)? {
-        Some(Outcome::Message(reply)) => Ok(reply),
-        Some(Outcome::Closed) => Err(IpcError::Closed),
-        None | Some(Outcome::Sent) => unreachable!("a call ended without an answer"),
+/// [`IpcError::Buffer`] or [`IpcError::Capability`] if a buffer cannot be
+/// sent, or the one in the answer not taken; that answer is lost.
+pub fn call_with(
+    id: ObjectId,
+    message: &Message,
+    accept_buffer: bool,
+    ready: impl FnOnce() -> bool,
+) -> Result<Message, IpcError> {
+    let mut message = *message;
+    let taken = buffer::take_for_sending(&mut message)?;
+    let error = match send_and_wait(id, &message, true) {
+        Ok(Some(Outcome::Message(reply))) => return take_in(reply, accept_buffer, ready),
+        Ok(Some(Outcome::Closed)) => IpcError::Closed,
+        Ok(None | Some(Outcome::Sent)) => unreachable!("a call ended without an answer"),
+        Err(error) => error,
+    };
+    // Does nothing if the call was received and only its answer is missing.
+    if let Some(taken) = taken {
+        buffer::give_back(taken);
     }
+    Err(error)
+}
+
+/// The running task has received `message`: take its buffer, if any.
+fn take_in(
+    mut message: Message,
+    accept_buffer: bool,
+    ready: impl FnOnce() -> bool,
+) -> Result<Message, IpcError> {
+    // Asked before the buffer is installed. Otherwise the task could own a
+    // buffer whose handle it is never told.
+    if !ready() {
+        buffer::discard(&message);
+        return Err(BufferError::ReceiverGone.into());
+    }
+    buffer::deliver(&mut message, accept_buffer)?;
+    Ok(message)
 }
 
 /// Send, and block if the exchange says so. `None` if it did not block.
@@ -159,14 +221,32 @@ fn send_and_wait(
     Ok(sent.block.then(|| wait(task, scope)))
 }
 
-/// Take a message from endpoint `id`. Blocks until one arrives. If the
-/// running task still owes a reply, that caller gets [`IpcError::Closed`].
+/// Take a message from endpoint `id`. Blocks until one arrives. Buffers are
+/// not accepted; see [`receive_with`].
+///
+/// # Errors
+///
+/// As [`receive_with`].
+pub fn receive(id: ObjectId) -> Result<Message, IpcError> {
+    receive_with(id, false, || true)
+}
+
+/// [`receive`], accepting a buffer in the message if `accept_buffer`.
+/// `ready` says, once a message is there, whether the caller can still take
+/// it. If the running task still owes a reply, that caller gets
+/// [`IpcError::Closed`].
 ///
 /// # Errors
 ///
 /// [`IpcError::Closed`] if the endpoint is or becomes closed. If it already
-/// was, a reply that is owed stays owed.
-pub fn receive(id: ObjectId) -> Result<Message, IpcError> {
+/// was, a reply that is owed stays owed. [`IpcError::Buffer`] or
+/// [`IpcError::Capability`] if the buffer cannot be taken; the message is
+/// lost, but if it was a call, the reply is owed.
+pub fn receive_with(
+    id: ObjectId,
+    accept_buffer: bool,
+    ready: impl FnOnce() -> bool,
+) -> Result<Message, IpcError> {
     let task = current_slot();
     let scope = disable_interrupts();
     let received = {
@@ -184,28 +264,37 @@ pub fn receive(id: ObjectId) -> Result<Message, IpcError> {
     {
         wake(other);
     }
-    if let Some(message) = received.message {
-        return Ok(message);
-    }
-    match wait(task, scope) {
-        Outcome::Message(message) => Ok(message),
-        Outcome::Closed => Err(IpcError::Closed),
-        Outcome::Sent => unreachable!("a receive ended as a send"),
-    }
+    let message = match received.message {
+        Some(message) => {
+            drop(scope);
+            message
+        }
+        None => match wait(task, scope) {
+            Outcome::Message(message) => message,
+            Outcome::Closed => return Err(IpcError::Closed),
+            Outcome::Sent => unreachable!("a receive ended as a send"),
+        },
+    };
+    take_in(message, accept_buffer, ready)
 }
 
-/// Answer the call the running task received last. Never blocks.
+/// Answer the call the running task received last. Never blocks. A buffer in
+/// `message` moves to the caller, or stays if this fails.
 ///
 /// # Errors
 ///
-/// [`IpcError::NoCaller`] if it owes no answer.
+/// [`IpcError::NoCaller`] if it owes no answer, or an error of the buffer.
 pub fn reply(message: &Message) -> Result<(), IpcError> {
     let task = current_slot();
-    let caller = IPC
-        .lock()
-        .exchange
-        .reply(task, *message)
-        .map_err(|_| IpcError::NoCaller)?;
+    let mut message = *message;
+    let taken = buffer::take_for_sending(&mut message)?;
+    let answered = IPC.lock().exchange.reply(task, message);
+    let Ok(caller) = answered else {
+        if let Some(taken) = taken {
+            buffer::give_back(taken);
+        }
+        return Err(IpcError::NoCaller);
+    };
     wake(caller);
     Ok(())
 }

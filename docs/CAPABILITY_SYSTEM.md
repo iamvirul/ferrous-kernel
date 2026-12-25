@@ -553,7 +553,7 @@ kernel grants nothing else to any process.
 
 | Slot | Handle constant | Object | Rights | Allows | Enforced |
 |------|-----------------|--------|--------|--------|----------|
-| 2 | `INIT_FRAMES_HANDLE` | `FrameAllocator` | `WRITE \| GRANT` | allocating frames, creating address spaces | no syscall allocates yet |
+| 2 | `INIT_FRAMES_HANDLE` | `FrameAllocator` | `WRITE \| GRANT` | allocating memory | yes, for message buffers |
 | 3 | `INIT_ENDPOINTS_HANDLE` | `EndpointFactory` | `WRITE \| GRANT` | creating IPC endpoints | yes |
 | 4 | `INIT_LOG_HANDLE` | `DebugLog` | `WRITE \| GRANT` | `sys_log` | yes |
 

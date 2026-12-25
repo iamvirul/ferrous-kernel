@@ -133,7 +133,8 @@ The privileged kernel core consists of six major subsystems:
 - `Message` — fixed 128-byte `repr(C)` ABI type: label, kernel-set badge, six words, four capability slots and one buffer reference (`lib/ipc`, ADR-0006)
 - `Channel` — two endpoints, one per direction, that close together (`lib/ipc`, ADR-0006)
 - `Exchange` — one message slot per task, how each wait ended, and which caller each task must answer. A server that receives again or ends without answering lets its caller go with `EPIPE` (`lib/ipc`, Phase 2.4.2, ADR-0013)
-- `SharedMemory` - Capability-controlled shared memory regions
+- Message buffers — up to 64 KiB, one owner at a time. Sending one unmaps it from the sender and maps it read-only in the receiver, at the same address, without copying. Under a page, the sender may ask for a copy and keep its own. Receivers opt in. 64 buffers in a reserved window with guard pages (`lib/ipc/src/buffer.rs`, `kernel/src/ipc/buffer.rs`, Phase 2.4.3, ADR-0014)
+- `SharedMemory` - Deliberately shared memory regions (not implemented)
 
 **Message Passing Model**:
 - Send/receive operations require endpoint capabilities

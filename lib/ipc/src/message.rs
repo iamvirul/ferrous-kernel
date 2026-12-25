@@ -2,6 +2,8 @@
 
 use core::mem::{offset_of, size_of};
 
+use crate::{BufferMode, BUFFER_PAGE_SIZE};
+
 /// Bytes a [`Message`] takes in user memory.
 pub const MESSAGE_SIZE: usize = 128;
 /// Inline data words in a [`Message`] (48 bytes).
@@ -10,7 +12,7 @@ pub const MAX_MESSAGE_WORDS: usize = 6;
 pub const MAX_MESSAGE_CAPS: usize = 4;
 
 /// Names part of a memory buffer sent along with a message. Null (all zero)
-/// means none. Laid out now, used from Phase 2.4.3.
+/// means none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[repr(C)]
 pub struct BufferRef {
@@ -54,13 +56,15 @@ pub struct Message {
     pub word_count: u8,
     /// How many of `caps` are used.
     pub cap_count: u8,
+    /// How `buffer` is sent: a [`BufferMode`] raw value. 0 without a buffer.
+    pub buffer_mode: u8,
     /// Must be 0.
-    pub padding: [u8; 6],
+    pub padding: [u8; 5],
     /// Inline data.
     pub words: [u64; MAX_MESSAGE_WORDS],
     /// Capability handles to transfer (from Phase 2.4.4).
     pub caps: [u64; MAX_MESSAGE_CAPS],
-    /// A buffer to send along (from Phase 2.4.3).
+    /// A buffer to send along (ADR-0014).
     pub buffer: BufferRef,
 }
 
@@ -73,7 +77,8 @@ const _: () = {
     assert!(offset_of!(Message, reserved) == 16);
     assert!(offset_of!(Message, word_count) == 24);
     assert!(offset_of!(Message, cap_count) == 25);
-    assert!(offset_of!(Message, padding) == 26);
+    assert!(offset_of!(Message, buffer_mode) == 26);
+    assert!(offset_of!(Message, padding) == 27);
     assert!(offset_of!(Message, words) == 32);
     assert!(offset_of!(Message, caps) == 80);
     assert!(offset_of!(Message, buffer) == 112);
@@ -95,8 +100,14 @@ pub enum MessageError {
     /// A word or capability slot past its count is not zero. Rejecting it
     /// keeps a sender from leaking stale data by accident.
     UnusedNotZero,
-    /// The buffer has an offset or length but no handle.
+    /// The buffer has an offset, a length or a mode, but no handle.
     BufferWithoutHandle,
+    /// `buffer_mode` is not a known [`BufferMode`].
+    BadBufferMode,
+    /// The buffer range is empty.
+    EmptyBufferRange,
+    /// [`BufferMode::Copy`] with a page or more.
+    CopyTooLarge,
 }
 
 impl Message {
@@ -111,6 +122,7 @@ impl Message {
             reserved: u64_at(offset_of!(Message, reserved)),
             word_count: bytes[offset_of!(Message, word_count)],
             cap_count: bytes[offset_of!(Message, cap_count)],
+            buffer_mode: bytes[offset_of!(Message, buffer_mode)],
             padding: array_at(bytes, offset_of!(Message, padding)),
             words: core::array::from_fn(|i| u64_at(offset_of!(Message, words) + 8 * i)),
             caps: core::array::from_fn(|i| u64_at(offset_of!(Message, caps) + 8 * i)),
@@ -131,6 +143,7 @@ impl Message {
         put(offset_of!(Message, reserved), &self.reserved.to_le_bytes());
         put(offset_of!(Message, word_count), &[self.word_count]);
         put(offset_of!(Message, cap_count), &[self.cap_count]);
+        put(offset_of!(Message, buffer_mode), &[self.buffer_mode]);
         put(offset_of!(Message, padding), &self.padding);
         for (i, word) in self.words.iter().enumerate() {
             put(offset_of!(Message, words) + 8 * i, &word.to_le_bytes());
@@ -166,15 +179,25 @@ impl Message {
         if caps > MAX_MESSAGE_CAPS {
             return Err(MessageError::TooManyCaps);
         }
-        if self.badge != 0 || self.reserved != 0 || self.padding != [0; 6] {
+        if self.badge != 0 || self.reserved != 0 || self.padding != [0; 5] {
             return Err(MessageError::ReservedNotZero);
         }
         if self.words[words..].iter().any(|w| *w != 0) || self.caps[caps..].iter().any(|c| *c != 0)
         {
             return Err(MessageError::UnusedNotZero);
         }
-        if self.buffer.is_null() && self.buffer != BufferRef::NULL {
-            return Err(MessageError::BufferWithoutHandle);
+        if self.buffer.is_null() {
+            if self.buffer != BufferRef::NULL || self.buffer_mode != 0 {
+                return Err(MessageError::BufferWithoutHandle);
+            }
+            return Ok(());
+        }
+        let mode = BufferMode::from_raw(self.buffer_mode)?;
+        if self.buffer.len == 0 {
+            return Err(MessageError::EmptyBufferRange);
+        }
+        if mode == BufferMode::Copy && self.buffer.len as usize >= BUFFER_PAGE_SIZE {
+            return Err(MessageError::CopyTooLarge);
         }
         Ok(())
     }
@@ -187,7 +210,8 @@ fn array_at<const K: usize>(bytes: &[u8; MESSAGE_SIZE], at: usize) -> [u8; K] {
 #[cfg(test)]
 mod tests {
     use super::{
-        BufferRef, Message, MessageError, MAX_MESSAGE_CAPS, MAX_MESSAGE_WORDS, MESSAGE_SIZE,
+        BufferMode, BufferRef, Message, MessageError, MAX_MESSAGE_CAPS, MAX_MESSAGE_WORDS,
+        MESSAGE_SIZE,
     };
 
     #[test]
@@ -199,7 +223,8 @@ mod tests {
         assert_eq!(m.badge, 0x0f0e_0d0c_0b0a_0908);
         assert_eq!(m.reserved, 0x1716_1514_1312_1110);
         assert_eq!((m.word_count, m.cap_count), (24, 25));
-        assert_eq!(m.padding, [26, 27, 28, 29, 30, 31]);
+        assert_eq!(m.buffer_mode, 26);
+        assert_eq!(m.padding, [27, 28, 29, 30, 31]);
         assert_eq!(m.words[0], 0x2726_2524_2322_2120);
         assert_eq!(m.words[5], 0x4f4e_4d4c_4b4a_4948);
         assert_eq!(m.caps[0], 0x5756_5554_5352_5150);
@@ -261,7 +286,7 @@ mod tests {
             .validate(),
             reserved
         );
-        for i in 0..6 {
+        for i in 0..5 {
             let mut m = full();
             m.padding[i] = 1;
             assert_eq!(m.validate(), reserved, "padding {i}");
@@ -315,6 +340,45 @@ mod tests {
                 ..Message::default()
             };
             assert_eq!(m.validate(), Err(MessageError::BufferWithoutHandle));
+        }
+    }
+
+    #[test]
+    fn a_message_without_a_buffer_has_mode_zero() {
+        assert_eq!(Message::default().buffer_mode, BufferMode::MOVE);
+        let m = Message {
+            buffer_mode: BufferMode::COPY,
+            ..Message::default()
+        };
+        assert_eq!(m.validate(), Err(MessageError::BufferWithoutHandle));
+    }
+
+    #[test]
+    fn buffer_modes_and_their_limits() {
+        let send = |buffer_mode, len| {
+            let buffer = BufferRef {
+                handle: 1,
+                offset: 9,
+                len,
+            };
+            Message {
+                buffer_mode,
+                buffer,
+                ..Message::default()
+            }
+            .validate()
+        };
+        assert_eq!(send(BufferMode::MOVE, 65536), Ok(()));
+        assert_eq!(send(BufferMode::COPY, 4095), Ok(()));
+        assert_eq!(
+            send(BufferMode::COPY, 4096),
+            Err(MessageError::CopyTooLarge)
+        );
+        for mode in [BufferMode::MOVE, BufferMode::COPY] {
+            assert_eq!(send(mode, 0), Err(MessageError::EmptyBufferRange));
+        }
+        for mode in 2..=u8::MAX {
+            assert_eq!(send(mode, 1), Err(MessageError::BadBufferMode), "{mode}");
         }
     }
 }
