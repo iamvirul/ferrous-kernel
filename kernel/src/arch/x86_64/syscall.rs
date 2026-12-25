@@ -8,6 +8,13 @@ const IA32_STAR: u32 = 0xC000_0081;
 const IA32_LSTAR: u32 = 0xC000_0082;
 const IA32_FMASK: u32 = 0xC000_0084;
 
+/// Flags a program may have set that must not reach the kernel: IF, because
+/// entry has to run without interrupts; TF, which would trap in ring 0; DF,
+/// which compiled code assumes clear; and NT, which makes the next `IRETQ`
+/// fault. That one may belong to another task that was preempted, so a program
+/// could halt the machine with it. IOPL and AC are cleared for good measure.
+const SYSCALL_CLEARED_FLAGS: u64 = 1 << 8 | 1 << 9 | 1 << 10 | 0b11 << 12 | 1 << 14 | 1 << 18;
+
 /// EFER.SCE — System Call Extensions. While clear, `SYSCALL`/`SYSRET` raise #UD.
 const EFER_SCE: u64 = 1 << 0;
 
@@ -35,10 +42,7 @@ pub unsafe fn init() {
 
     // 3. Configure SFMASK (RFLAGS mask)
     // SYSCALL clears the bits in RFLAGS that are set in SFMASK.
-    // We mask IF (bit 9) to disable interrupts upon entry.
-    // We also mask TF (bit 8) and DF (bit 10).
-    let fmask: u64 = 0x200 | 0x100 | 0x400;
-    wrmsr(IA32_FMASK, fmask);
+    wrmsr(IA32_FMASK, SYSCALL_CLEARED_FLAGS);
 }
 
 /// Read a Model Specific Register.
@@ -211,13 +215,14 @@ extern "sysv64" fn syscall_dispatcher(args: &mut SyscallArgs) {
 
 /// Called from `syscall_entry` when the saved user RIP is non-canonical.
 ///
-/// SYSRET cannot safely return there (it would #GP in ring 0 on the user
-/// stack). There is no task termination yet, so fail fast and visibly; once
-/// process teardown exists (Phase 2.2+) this should kill the offending task
-/// instead of the kernel.
+/// SYSRET cannot safely return there: it would raise #GP in ring 0 on the user
+/// stack. The program would have caused that #GP itself by running on, so its
+/// process ends as if it had.
 #[no_mangle]
 extern "sysv64" fn syscall_reject_noncanonical_return(user_rip: u64) -> ! {
-    panic!("syscall: refusing SYSRET to non-canonical user RIP {user_rip:#x}");
+    const GENERAL_PROTECTION: u8 = 13;
+    let name = "return from a system call to a non-canonical address";
+    crate::task::program::crash_current(GENERAL_PROTECTION, name, user_rip, None)
 }
 
 // ---------------------------------------------------------------------------
@@ -227,7 +232,8 @@ extern "sysv64" fn syscall_reject_noncanonical_return(user_rip: u64) -> ! {
 /// Jumps to user space to execute a new process.
 ///
 /// Constructs a fake interrupt stack frame on the current stack and executes
-/// `IRETQ` to drop privileges to Ring 3.
+/// `IRETQ` to drop privileges to Ring 3. Every general register is 0 then, so
+/// that nothing of the kernel shows. (The FPU state is the task's own.)
 ///
 /// # Safety
 /// The caller must ensure `rip` and `rsp` are valid virtual addresses in the
@@ -257,6 +263,22 @@ pub unsafe fn jump_to_user_mode(rip: u64, rsp: u64) -> ! {
         "push r8",       // RFLAGS
         "push r9",       // CS
         "push rsi",      // RIP
+
+        "xor eax, eax",
+        "xor ebx, ebx",
+        "xor ecx, ecx",
+        "xor edx, edx",
+        "xor esi, esi",
+        "xor edi, edi",
+        "xor ebp, ebp",
+        "xor r8d, r8d",
+        "xor r9d, r9d",
+        "xor r10d, r10d",
+        "xor r11d, r11d",
+        "xor r12d, r12d",
+        "xor r13d, r13d",
+        "xor r14d, r14d",
+        "xor r15d, r15d",
 
         // Return to user space!
         "iretq",

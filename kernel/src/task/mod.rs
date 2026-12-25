@@ -24,11 +24,14 @@
 pub mod elf;
 mod init_smoke;
 pub mod process;
+pub mod program;
+mod program_smoke;
 pub mod registry;
 pub mod task;
 
 pub use init_smoke::smoke_test as init_smoke_test;
 pub use process::{Process, ProcessCreateError, ProcessId, ProcessState, ProcessStateError};
+pub use program_smoke::smoke_test as program_smoke_test;
 pub use task::{
     FpuState, RegisterState, TaskControlBlock, TaskId, TaskPriority, TaskState, TaskStateError,
 };
@@ -47,6 +50,7 @@ pub use task::{
 /// 5. `Process` construction, task registration, and exit-code storage.
 pub fn smoke_test() {
     use crate::task::process::MAX_TASKS_PER_PROCESS;
+    use ferrous_syscall::ExitStatus;
 
     log::info!("Task/process data structure smoke test (Phase 2.1.1)");
 
@@ -143,12 +147,15 @@ pub fn smoke_test() {
         MAX_TASKS_PER_PROCESS
     );
 
-    // 14.8 — Process exit code
+    // 14.8 — how a process ended
+    let ended = ExitStatus::Exited(7);
+    assert!(proc.finish(ended).is_err(), "it has not begun to end");
+    assert_eq!(proc.status(), None);
     proc.try_transition(ProcessState::Active, ProcessState::Exiting)
         .expect("Active -> Exiting");
-    proc.set_exit_code(0)
-        .expect("set_exit_code in Exiting state");
-    assert_eq!(proc.exit_code(), Some(0));
+    proc.finish(ended).expect("Exiting -> Zombie");
+    assert_eq!(proc.state(), ProcessState::Zombie);
+    assert_eq!(proc.status(), Some(ended));
     log::info!("[OK] 14.8) Process: exit code stored on Exiting state");
 
     log::info!("Task/process data structure smoke test complete");

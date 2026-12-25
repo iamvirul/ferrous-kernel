@@ -1909,21 +1909,15 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
             // → ring-3 transition path.
             //
             // Sequence:
-            //   1. Load the kernel GDT (adds DPL=3 segments + TSS).
-            //   2. Initialise the TSS (RSP0 = current kernel stack top).
-            //   3. Set KernelGsBase MSR to CpuLocal (for SWAPGS in syscall stub).
-            //   4. Write SYSCALL MSRs (STAR / LSTAR / SFMASK).
-            //   5. Map one 4 KiB code page and one 4 KiB stack page in the kernel
-            //      frame allocator's address space.
-            //   6. Copy the ring-3 syscall test program into the code page
-            //      (Phase 2.1.5, Step 18).
-            //   7. Jump to ring-3 via IRETQ.
-            //   8. The program issues every syscall and error case through
+            //   1. Write the SYSCALL MSRs. (The GDT, the TSS and the GS
+            //      invariant were set up before interrupts were enabled.)
+            //   2. Copy the ring-3 test program (Phase 2.1.5, Step 18) into an
+            //      address space, and start it as a process.
+            //   3. The program issues every syscall and error case through
             //      SYSCALL/SYSRET, checking each RAX result in ring 3.
-            //   9. It calls sys_exit(0) only if every check passed (otherwise
-            //      sys_exit(N) names the failing check). The kernel logs the
-            //      code, ends the process and runs the remaining tasks;
-            //      control never returns to the boot path.
+            //   4. It calls sys_exit(0) only if every check passed (otherwise
+            //      sys_exit(N) names the failing check). Boot has waited for it,
+            //      checks its status and goes on.
             //
             // Expected serial output:
             //   "Kernel/user mode transition smoke test (Phase 2.1.4)"
@@ -1937,9 +1931,15 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
             //   "sys_exit: process exited with code 0"
             // ---------------------------------------------------------------
             serial_write_str("\r\n[...] Kernel/user mode transition smoke test (Phase 2.1.4)\r\n");
+            // SAFETY: boot task, scheduler running, called once.
             unsafe {
                 kernel_user_mode_smoke_test();
             }
+
+            // Phase 2.5.2 — programs: start, end, crash, wait (ADR-0003).
+            serial_write_str("\r\n[...] Program smoke test (Phase 2.5.2)\r\n");
+            ferrous_kernel::task::program_smoke_test();
+            serial_write_str("[OK] Program smoke test complete\r\n");
         }
         Err(_) => {
             serial_write_str("[SKIP] Address space smoke test: memory map parse failed\r\n");
@@ -3045,77 +3045,44 @@ unsafe fn install_irq_gates() {
 ///
 /// # Safety
 ///
-/// Single-threaded, CPL = 0, interrupts disabled.
+/// Boot task, CPL = 0, scheduler running, called once.
 unsafe fn kernel_user_mode_smoke_test() {
     use ferrous_kernel::arch::x86_64;
-    use ferrous_kernel::memory::{address_space, frame_allocator};
+    use ferrous_kernel::memory::address_space;
 
     // Step 17.1 — The kernel GDT/TSS (DPL=3 segments, TSS descriptor, NMI
     // IST) and the GS invariant were set up once, early, by
     // `early_cpu_setup` (Phase 2.2.4, ADR-0009 §5): interrupts are live by
     // now, so `ltr` must not run again.
     //
-    // Interrupts are on: update the kernel-entry stacks atomically.
-    let entry_stack_scope = x86_64::cpu::disable_interrupts();
-
-    // Point TSS.RSP0 at the current kernel stack so that hardware will restore
-    // it on privilege changes triggered by exceptions in ring-3.
-    // We capture RSP here (still a valid kernel stack pointer).
-    // Rounded down to 16 bytes: the SYSCALL stub's push count assumes an
-    // aligned kernel stack so `call syscall_dispatcher` meets the SysV ABI.
-    let kernel_rsp: u64;
-    core::arch::asm!("mov {}, rsp", out(reg) kernel_rsp, options(nomem, nostack));
-    let kernel_rsp = kernel_rsp & !0xF;
-    #[allow(static_mut_refs)]
-    {
-        x86_64::gdt::TSS.rsp0 = kernel_rsp;
-    }
-
     serial_write_str("[OK] 17.1) GDT + TSS loaded (DPL=3 segments active)\r\n");
 
     // Step 17.2 — SYSCALL/SYSRET MSRs (the GS invariant is already in place).
-    // Set the kernel stack pointer in CpuLocal so the SYSCALL entry stub can
-    // switch to it via `mov rsp, gs:[0]`.
-    #[allow(static_mut_refs)]
-    {
-        x86_64::cpu::CPU_LOCAL.kernel_stack = kernel_rsp;
-    }
+    // The scheduler points the kernel-entry stacks (TSS.RSP0, CpuLocal) at the
+    // task it switches to, so nothing is to be done for them here.
     x86_64::syscall::init();
-    drop(entry_stack_scope);
     serial_write_str("[OK] 17.2) SYSCALL MSRs initialised\r\n");
 
-    // Step 17.3 — Map one user code page and one user stack page.
-    //
-    // User virtual addresses: see USER_CODE_VA / USER_STACK_VA (module level,
-    // shared with the ring-3 test program).
+    // Step 17.3 — Map the program's page. Its stack comes with starting it.
     const PAGE_SIZE: usize = USER_PAGE_SIZE as usize;
 
     use address_space::{RegionKind, VirtualRegion};
     use ferrous_kernel::memory::paging::VirtualAddress;
 
-    // Create a fresh address space for the user task.
-    let mut aspace = address_space::AddressSpace::new()
-        .expect("AddressSpace::new failed in Phase 2.1.4 smoke test");
-
-    // Map the code region (read-execute for user).
-    let code_region = VirtualRegion {
-        base: VirtualAddress::try_new(USER_CODE_VA).unwrap(),
-        size: PAGE_SIZE,
-        kind: RegionKind::Code,
+    let mut aspace = {
+        let _interrupts_off = x86_64::cpu::disable_interrupts();
+        let mut aspace = address_space::AddressSpace::new()
+            .expect("AddressSpace::new failed in Phase 2.1.4 smoke test");
+        let code_region = VirtualRegion {
+            base: VirtualAddress::try_new(USER_CODE_VA).unwrap(),
+            size: PAGE_SIZE,
+            kind: RegionKind::Code,
+        };
+        aspace
+            .map_region(code_region)
+            .expect("failed to map user code page");
+        aspace
     };
-    aspace
-        .map_region(code_region)
-        .expect("failed to map user code page");
-
-    // Map the stack region (read-write for user).
-    let stack_region = VirtualRegion {
-        base: VirtualAddress::try_new(USER_STACK_VA).unwrap(),
-        size: PAGE_SIZE,
-        kind: RegionKind::Stack,
-    };
-    aspace
-        .map_region(stack_region)
-        .expect("failed to map user stack page");
     serial_write_str("[OK] 17.3) User code + stack pages mapped\r\n");
 
     // Step 18.1 — Copy the ring-3 syscall test program into the code page.
@@ -3140,61 +3107,57 @@ unsafe fn kernel_user_mode_smoke_test() {
     serial_write_usize(program_len);
     serial_write_str(" bytes)\r\n");
 
-    // Step 18.2 — Run the program as init, with a child process as its
-    // delegation target. Init holds what `create_init` gave it (ADR-0012);
-    // the only
-    // thing the harness adds is a server process on one of its endpoints.
-    {
-        use ferrous_kernel::sched::scheduler::{set_owner, BOOT_TASK};
-        use ferrous_kernel::task::registry;
+    // Step 18.2 — Run the program as a process that holds what init will, with
+    // another process as its delegation target. The only thing the harness adds
+    // is a server process on one of its endpoints.
+    use ferrous_kernel::sched::scheduler::{task_state, yield_now};
+    use ferrous_kernel::task::process::ProgramMemory;
+    use ferrous_kernel::task::program::{self, Prepared, KERNEL};
+    use ferrous_kernel::task::{registry, TaskState};
+    use ferrous_syscall::ExitStatus;
 
-        let init = registry::lookup(registry::INIT_PID).expect("init was created in step 27");
-        let target = registry::create().expect("register the delegation target");
-        let echo = ferrous_kernel::ipc::start_echo_server(init.capabilities());
-        assert_eq!(
-            echo.raw(),
-            USER_ECHO_CAP,
-            "the program hard-codes its handle to the echo server"
-        );
-        set_owner(BOOT_TASK, init.id).expect("boot task exists");
-        let pid_offset =
-            core::ptr::addr_of!(__user_smoke_target_pid) as usize - program_start as usize;
-        // The slot is `.balign 8` relative to the program, whose copy may
-        // not be 8-byte aligned, hence the unaligned write.
-        code_ptr
-            .add(pid_offset)
-            .cast::<u64>()
-            .write_unaligned(target.id.as_u64());
-        serial_write_str("[OK] 18.2) Ring-3 program runs as init, process ");
-        serial_write_usize(init.id.as_u64() as usize);
-        serial_write_str("; delegation target is process ");
-        serial_write_usize(target.id.as_u64() as usize);
-        serial_write_str("\r\n");
+    let process = registry::create_stand_in_for_init().expect("a process with init's manifest");
+    process.set_parent(Some(KERNEL));
+    let target = registry::create().expect("register the delegation target");
+    let (echo, server) = ferrous_kernel::ipc::start_echo_server(process.capabilities());
+    assert_eq!(
+        echo.raw(),
+        USER_ECHO_CAP,
+        "the program hard-codes its handle to the echo server"
+    );
+    let pid_offset = core::ptr::addr_of!(__user_smoke_target_pid) as usize - program_start as usize;
+    // The slot is `.balign 8` relative to the program, whose copy may
+    // not be 8-byte aligned, hence the unaligned write.
+    code_ptr
+        .add(pid_offset)
+        .cast::<u64>()
+        .write_unaligned(target.id.as_u64());
+    serial_write_str("[OK] 18.2) Ring-3 program runs with init's manifest as process ");
+    serial_write_usize(process.id.as_u64() as usize);
+    serial_write_str("; delegation target is process ");
+    serial_write_usize(target.id.as_u64() as usize);
+    serial_write_str("\r\n");
+
+    // The program exercises every system call and error path, then exits with
+    // 0 only if each result matched. Boot waits for that, and for the server,
+    // which goes on to check what the exit released.
+    let memory = ProgramMemory {
+        space: aspace,
+        entry: USER_CODE_VA,
+    };
+    let process = Prepared::with_memory(process, memory)
+        .start()
+        .expect("start the ring-3 test program");
+    let status = program::wait(process.id);
+    assert_eq!(
+        status,
+        Ok(ExitStatus::Exited(0)),
+        "the ring-3 program's first failed check"
+    );
+    while task_state(server) != Some(TaskState::Exiting) {
+        yield_now();
     }
-
-    // Copy the bootloader's lower-half identity mapping into the new address space.
-    // The bootloader executes from the lower half (< 1 GiB), which is covered by
-    // PML4 entry 0. If we don't copy this, switching CR3 will immediately page fault
-    // on the next instruction fetch.
-    let cr3: u64;
-    core::arch::asm!("mov {cr3}, cr3", cr3 = out(reg) cr3, options(nomem, nostack));
-    let boot_pml4 = &*((cr3 & !0xFFF) as *const ferrous_kernel::memory::paging::PageTable);
-    let new_pml4 = &mut *(aspace.pml4_phys() as *mut ferrous_kernel::memory::paging::PageTable);
-    *new_pml4.entry_mut(0) = *boot_pml4.entry(0);
-
-    // Enter the new address space, and record it with the scheduler: the
-    // program is switched out whenever it blocks (ADR-0013 §5).
-    ferrous_kernel::sched::scheduler::adopt_address_space(aspace.pml4_phys());
-
-    // Step 17.5 — Jump to ring 3 via IRETQ.
-    //
-    // User RSP points just past the top of the stack page (stack grows down).
-    let user_rsp = USER_STACK_VA + PAGE_SIZE as u64;
-    x86_64::syscall::jump_to_user_mode(USER_CODE_VA, user_rsp);
-    // jump_to_user_mode() is `-> !` so we never reach here.
-    // The program exercises every syscall and error path, then calls
-    // sys_exit(0) only if each result matched. That ends the boot task; the
-    // echo server and the idle task run on.
+    registry::unregister(target.id);
 }
 
 // ---------------------------------------------------------------------------
@@ -3460,6 +3423,10 @@ global_asm!(
     //
     // At entry: RDI = vector, RSI = error_code, RDX = &ExceptionFrame.
     // Calls exception_handler(vector, error_code, frame) which never returns.
+    //
+    // From ring 3, the user's GS base is still active: swap it, as every entry
+    // into the kernel does (ADR-0009 §3a). From ring 0 it is left alone. An NMI
+    // or machine check may then find either one, and must not use GS.
     // ---------------------------------------------------------------------------
     ".global __exception_common",
     "__exception_common:",
@@ -3467,6 +3434,11 @@ global_asm!(
     // SysV ABI: DF must be clear on function entry, and ring-3 code may
     // have left it set (interrupt delivery does not clear it).
     "cld",
+    "test byte ptr [rdx + 8], 3", // the interrupted CS
+    "jz 1f",
+    "swapgs",
+    "1:",
+    "lfence",
     // The CPU frame (5 or 6 qwords, minus the popped error code) leaves RSP
     // 8 bytes off the 16-byte alignment SysV requires at a `call`. RDX
     // already holds the frame pointer, so realigning RSP is safe.
@@ -3600,6 +3572,20 @@ struct ExceptionFrame {
     ss: u64,
 }
 
+/// Vector of a page fault.
+const PAGE_FAULT: u64 = 14;
+
+/// Whether an exception taken in ring 3 is the doing of the program that was
+/// running. A non-maskable interrupt, a double fault and a machine check are
+/// not: they say something about the machine or the kernel.
+fn is_a_programs_fault(vector: u64) -> bool {
+    const NMI: u64 = 2;
+    const DOUBLE_FAULT: u64 = 8;
+    const MACHINE_CHECK: u64 = 18;
+    (vector as usize) < EXCEPTION_NAMES.len()
+        && !matches!(vector, NMI | DOUBLE_FAULT | MACHINE_CHECK)
+}
+
 /// Human-readable names for the 32 CPU exception vectors.
 static EXCEPTION_NAMES: [&str; 32] = [
     "#DE: Divide Error",
@@ -3643,7 +3629,8 @@ static EXCEPTION_NAMES: [&str; 32] = [
 /// - `error_code` : CPU-pushed error code for vectors that supply one, else 0
 /// - `frame`      : pointer to the CPU-pushed [`ExceptionFrame`] on the stack
 ///
-/// Prints a diagnostic over serial and halts the CPU forever.
+/// An exception that a program caused in ring 3 ends its process (ADR-0003 §4).
+/// Any other prints a diagnostic over serial and halts the CPU forever.
 ///
 /// # Safety (caller — the asm stubs)
 ///
@@ -3660,6 +3647,24 @@ extern "sysv64" fn exception_handler(
     error_code: u64,
     frame: *const ExceptionFrame,
 ) -> ! {
+    // CR2 holds the address of a page fault until the next one.
+    let fault_address: u64;
+    // SAFETY: reading CR2 at CPL=0 is unconditionally safe.
+    unsafe { core::arch::asm!("mov {}, cr2", out(reg) fault_address, options(nomem, nostack)) };
+    // SAFETY: the stubs pass the frame that the CPU pushed on this stack.
+    let (from_ring_3, rip) = unsafe { ((*frame).cs & 3 == 3, (*frame).rip) };
+    if from_ring_3 && is_a_programs_fault(vector) {
+        let address = (vector == PAGE_FAULT).then_some(fault_address);
+        // On the kernel stack of the program's task, with its CR3 and the
+        // kernel's GS, as in a system call.
+        ferrous_kernel::task::program::crash_current(
+            vector as u8,
+            EXCEPTION_NAMES[vector as usize],
+            rip,
+            address,
+        );
+    }
+
     serial_write_str("\r\n");
     serial_write_str("========== KERNEL EXCEPTION ==========\r\n");
 
@@ -3696,16 +3701,10 @@ extern "sysv64" fn exception_handler(
         serial_write_str("\r\n");
     }
 
-    // --- Page fault: read CR2 (faulting virtual address) ---
-    //
-    // CR2 is set by the CPU before the #PF handler runs and remains valid
-    // until the next page fault (which cannot happen here — interrupts off).
-    if vector == 14 {
-        let cr2: u64;
-        // SAFETY: reading CR2 at CPL=0 is unconditionally safe.
-        unsafe { core::arch::asm!("mov {}, cr2", out(reg) cr2, options(nomem, nostack)) };
+    // --- Page fault: the faulting virtual address ---
+    if vector == PAGE_FAULT {
         serial_write_str("CR2 (fault):  0x");
-        serial_write_usize_hex(cr2 as usize);
+        serial_write_usize_hex(fault_address as usize);
         serial_write_str("\r\n");
     }
 

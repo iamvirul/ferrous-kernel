@@ -1,0 +1,253 @@
+//! Does what its parent tells it to (see `orders.rs`), usually something bad.
+
+#![no_std]
+#![no_main]
+
+mod orders;
+
+use core::arch::asm;
+
+use ferrous_userspace::syscall::{self, Accept, Handle};
+use ferrous_userspace::{
+    entry, set_panic_log, ExitStatus, Message, Rights, SyscallError, BOOTSTRAP,
+};
+
+entry!(main);
+
+/// Exit code if the probe was told nothing it understands, or survived.
+const CONFUSED: i32 = 99;
+const EVERYTHING: Accept = Accept {
+    buffer: true,
+    caps: true,
+};
+
+fn main() -> i32 {
+    let Ok(order) = syscall::call_endpoint(BOOTSTRAP, &Message::default(), EVERYTHING) else {
+        return CONFUSED;
+    };
+    match order.label {
+        orders::EXIT => {
+            for _ in 0..3 {
+                syscall::yield_now();
+            }
+            order.words[0] as i32
+        }
+        orders::PANIC => {
+            set_panic_log(Handle::from_raw(order.caps[0]));
+            panic!("as ordered, with code {}", order.words[0]);
+        }
+        orders::SET_FLAGS => set_flags(),
+        orders::HOARD => hoard(&order),
+        orders::START_ANOTHER => start_another(&order),
+        _ => {
+            crash(&order);
+            CONFUSED
+        }
+    }
+}
+
+/// DF would make the kernel copy backwards. NT would make the next `iretq`
+/// fault, which is another task's that the timer interrupted: the parent keeps
+/// the CPU busy, so that there is one when this program yields.
+fn set_flags() -> i32 {
+    const SEND: u64 = 11;
+    const REPLY: u64 = 14;
+    // One message that must be refused and one that must not be, so that
+    // neither garbage nor zeroes in place of them give the right answers.
+    let bad = Message {
+        badge: 1, // not for programs to set
+        ..Message::default()
+    };
+    let good = Message {
+        label: u64::MAX,
+        word_count: 6,
+        words: [u64::MAX; 6],
+        ..Message::default()
+    };
+    for _ in 0..5 {
+        let refused = with_flags(SEND, BOOTSTRAP.raw(), &bad);
+        // Accepted, but there is no call to answer.
+        let accepted = with_flags(REPLY, core::ptr::from_ref(&good) as u64, &good);
+        if refused != Err(SyscallError::Invalid) || accepted != Err(SyscallError::NoProcess) {
+            return 1;
+        }
+    }
+    0
+}
+
+/// Make a system call and then yield, both with NT, AC and DF set. (Ring 3
+/// cannot change IF and IOPL.)
+///
+/// QEMU's emulator clears DF on `syscall` whatever the kernel asks for, so
+/// that this fails without the kernel clearing it shows on hardware only.
+fn with_flags(number: u64, first: u64, second: &Message) -> syscall::Result<u64> {
+    const FLAGS: i32 = 1 << 14 | 1 << 18 | 1 << 10;
+    let result: u64;
+    // SAFETY: `number` is `send` or `reply`, and 2 is `yield`. They write to no
+    // memory of this program. The kernel gives the flags back as they were,
+    // so they are cleared before any compiled code runs.
+    unsafe {
+        asm!(
+            "pushfq",
+            "or qword ptr [rsp], {set}",
+            "popfq",
+            "syscall",
+            "mov r8, rax",
+            "mov eax, 2",
+            "syscall",
+            "pushfq",
+            "and qword ptr [rsp], {clear}",
+            "popfq",
+            set = const FLAGS,
+            clear = const !FLAGS,
+            inout("rax") number => _,
+            in("rdi") first,
+            in("rsi") second,
+            out("r8") result,
+            out("rcx") _, out("r11") _,
+        );
+    }
+    ferrous_syscall::decode_result(result)
+}
+
+fn hoard(order: &Message) -> i32 {
+    let [factory, frames] = [order.caps[0], order.caps[1]].map(Handle::from_raw);
+    let attempt = || {
+        let endpoint = syscall::endpoint_create(factory)?;
+        syscall::endpoint_create(factory)?;
+        syscall::buffer_create(frames, 65536)?;
+        for _ in 0..20 {
+            syscall::cap_derive(endpoint, Rights::WRITE)?;
+        }
+        let mut offer = Message {
+            cap_count: 1,
+            ..Message::default()
+        };
+        offer.caps[0] = endpoint.raw();
+        offer.cap_rights[0] = Rights::WRITE.bits() as u8;
+        syscall::send(BOOTSTRAP, &offer)?;
+        syscall::receive(endpoint, Accept::NOTHING)
+    };
+    match attempt() {
+        Ok(_) => crash(&Message {
+            label: orders::READ_NULL,
+            ..Message::default()
+        }),
+        Err(error) => return error as i32,
+    }
+    CONFUSED
+}
+
+/// Returns only if nothing bad happened.
+fn crash(order: &Message) {
+    let word = order.words[0];
+    // SAFETY: none. Each of these is meant to end the program.
+    unsafe {
+        match order.label {
+            orders::READ_NULL => asm!("mov al, [{}]", in(reg) 0_u64, out("al") _),
+            orders::READ_AT => asm!("mov al, [{}]", in(reg) word, out("al") _),
+            orders::WRITE_CODE => {
+                let code = main as fn() -> i32 as usize;
+                asm!("mov byte ptr [{}], 0", in(reg) code);
+            }
+            orders::OVERFLOW_STACK => asm!("2: push rax", "jmp 2b"),
+            orders::HALT => asm!("hlt"),
+            orders::UNDEFINED => asm!("ud2"),
+            orders::DIVIDE => asm!(
+                "div {0:e}",
+                in(reg) 0_u32,
+                inout("eax") 1_u32 => _, inout("edx") 0_u32 => _,
+            ),
+            orders::TRAP => asm!("pushfq", "or qword ptr [rsp], 0x100", "popfq", "nop"),
+            orders::LOSE_STACK => asm!(
+                "mov rsp, {}", "push rax",
+                in(reg) 0x8000_0000_0000_0000_u64,
+            ),
+            _ => {}
+        }
+    }
+}
+
+fn start_another(order: &Message) -> i32 {
+    let frames = Handle::from_raw(order.caps[0]);
+    let buffer = Handle::from_raw(order.buffer.handle);
+    let Ok(address) = syscall::buffer_address(buffer) else {
+        return 1;
+    };
+    // SAFETY: the buffer is this program's until it releases it, which it
+    // never does, and nobody writes to it.
+    let image =
+        unsafe { core::slice::from_raw_parts(address as *const u8, order.buffer.len as usize) };
+
+    // The image checks that it starts with exactly one capability, if it has
+    // a gift, and exits with 0.
+    let gift = Some((frames, Rights::WRITE));
+    let Ok(child) = syscall::process_spawn(frames, image, gift) else {
+        return 2;
+    };
+    if syscall::process_wait(child) != Ok(ExitStatus::Exited(0)) {
+        return 3;
+    }
+    if syscall::process_wait(child) != Err(SyscallError::NoProcess) {
+        return 4;
+    }
+
+    let myself = Handle::from_raw(0x1_0001);
+    let no_gift = syscall::process_spawn(frames, image, None).and_then(syscall::process_wait);
+    if no_gift != Ok(ExitStatus::Exited(1)) {
+        return 5; // without a gift, it exits with 1
+    }
+    let refused = |result: syscall::Result<Handle>, error| result != Err(error);
+    let spawn = syscall::process_spawn;
+    if refused(spawn(myself, image, None), SyscallError::Access) {
+        return 6; // not the authority to allocate memory
+    }
+    if refused(spawn(frames, &[], None), SyscallError::Invalid) {
+        return 7;
+    }
+    if refused(
+        spawn(frames, &image[1..], None),
+        SyscallError::NotExecutable,
+    ) {
+        return 8;
+    }
+    if refused(
+        spawn(frames, image, Some((myself, Rights::READ))),
+        SyscallError::Access,
+    ) {
+        return 9; // it cannot be passed on
+    }
+    if refused(
+        spawn(frames, image, Some((BOOTSTRAP, Rights::WRITE))),
+        SyscallError::Access,
+    ) {
+        return 15; // nor can this program's own gift
+    }
+    let rights = Rights::WRITE | Rights::READ;
+    if refused(
+        spawn(frames, image, Some((frames, rights))),
+        SyscallError::Access,
+    ) {
+        return 10; // more than this program has
+    }
+    let nothing = Handle::from_raw(0);
+    if refused(
+        spawn(frames, image, Some((nothing, Rights::READ))),
+        SyscallError::Invalid,
+    ) {
+        return 11;
+    }
+    // SAFETY: never read by this program, only passed to the kernel, which is
+    // to refuse it.
+    let unmapped = unsafe { core::slice::from_raw_parts(0x3000_0000_0000 as *const u8, 64) };
+    if refused(spawn(frames, unmapped, None), SyscallError::Fault) {
+        return 12;
+    }
+    if syscall::process_wait(myself) != Err(SyscallError::Invalid) {
+        return 13;
+    }
+    if syscall::process_wait(frames) != Err(SyscallError::Access) {
+        return 14;
+    }
+    0
+}

@@ -439,6 +439,18 @@ impl CapabilitySpace {
         result
     }
 
+    /// Give up every capability, as [`remove`](Self::remove) does with one.
+    /// For a process that has ended, which may stay known for a while.
+    pub fn remove_all(&self) {
+        let mut table = self.table.lock();
+        let mut tree = DERIVATION_TREE.lock();
+        table.retain(|node| {
+            // Revoked entries have dead nodes; nothing to release.
+            let _ = tree.release(node);
+            false
+        });
+    }
+
     /// The process this space belongs to.
     pub fn owner(&self) -> ProcessId {
         self.owner
@@ -532,12 +544,7 @@ impl CapabilitySpace {
 
 impl Drop for CapabilitySpace {
     fn drop(&mut self) {
-        let table = self.table.lock();
-        let mut tree = DERIVATION_TREE.lock();
-        for node in table.nodes() {
-            // Revoked entries have dead nodes; nothing to release.
-            let _ = tree.release(node);
-        }
+        self.remove_all();
     }
 }
 

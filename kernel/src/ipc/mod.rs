@@ -43,6 +43,7 @@ mod smoke;
 
 pub use buffer::BufferError;
 pub use buffer_smoke::smoke_test as buffer_smoke_test;
+pub(crate) use buffer_smoke::{free_frames, Party};
 pub use caps_smoke::smoke_test as caps_smoke_test;
 pub use envelope::Accept;
 pub use exchange_smoke::{smoke_test as exchange_smoke_test, start_echo_server, UNANSWERED_CALL};

@@ -38,7 +38,7 @@ use crate::memory::address_space::{
     RegionKind, RegionMapError, VirtualRegion,
 };
 use crate::memory::frame_allocator::{self, PhysFrame};
-use crate::memory::paging::{PageTable, VirtualAddress};
+use crate::memory::paging::VirtualAddress;
 use crate::sched::scheduler::{
     adopt_address_space, current_task, exit_current, set_owner, spawn, task_state, yield_now,
     KernelStack,
@@ -59,8 +59,8 @@ const A_BUFFER: Accept = Accept {
 const REGION_VA: u64 = 0x0000_1000_0000_0000;
 
 /// A process and the address space its tasks run in.
-pub(super) struct Party {
-    pub(super) process: Arc<Process>,
+pub(crate) struct Party {
+    pub(crate) process: Arc<Process>,
     space: AddressSpace,
 }
 
@@ -509,40 +509,33 @@ fn closer() -> ! {
 // ---------------------------------------------------------------------------
 
 impl Party {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let process = registry::create().expect("create process");
         // SAFETY: the frame allocator is initialised and interrupts are
-        // masked for the call. Kernel code, stacks and heap live in the
-        // identity map under PML4 entry 0, which is copied so they stay
-        // mapped when a task adopts this space (as the ring-3 harness does).
-        let space = unsafe {
-            with_interrupts_off(|| {
-                let space = AddressSpace::new().expect("address space");
-                let current = &*(active_pml4_phys() as *const PageTable);
-                let new = &mut *(space.pml4_phys() as *mut PageTable);
-                *new.entry_mut(0) = *current.entry(0);
-                space
-            })
-        };
-        Self { process, space }
+        // masked for the call.
+        let space = unsafe { with_interrupts_off(|| AddressSpace::new()) };
+        Self {
+            process,
+            space: space.expect("address space"),
+        }
     }
 
     /// Let init delegate its `FrameAllocator`, without `GRANT`. Leaves boot
     /// acting as init.
-    pub(super) fn may_allocate(&self) -> u64 {
+    pub(crate) fn may_allocate(&self) -> u64 {
         set_owner(running(), registry::INIT_PID).expect("running task");
         let use_only = Rights::WRITE.bits().into();
         sys_cap_delegate(INIT_FRAMES_HANDLE, self.process.id.as_u64(), use_only)
             .expect("init delegates its frames")
     }
 
-    pub(super) fn enter(&self) {
+    pub(crate) fn enter(&self) {
         let (pid, root) = self.identity();
         enter(pid, root);
     }
 
     /// What a task needs to [`enter`] this party.
-    pub(super) fn identity(&self) -> (ProcessId, u64) {
+    pub(crate) fn identity(&self) -> (ProcessId, u64) {
         (self.process.id, self.space.pml4_phys())
     }
 
@@ -551,7 +544,7 @@ impl Party {
     /// # Safety
     ///
     /// No task may be in this party any more.
-    pub(super) unsafe fn destroy(mut self) {
+    pub(crate) unsafe fn destroy(mut self) {
         registry::unregister(self.process.id);
         self.space.destroy();
     }
@@ -670,7 +663,7 @@ fn is_writable(at: u64) -> bool {
     unsafe { is_user_writable_in(active_pml4_phys(), virt(at)) }
 }
 
-pub(super) fn free_frames() -> usize {
+pub(crate) fn free_frames() -> usize {
     frame_allocator::free_frames().expect("initialised")
 }
 

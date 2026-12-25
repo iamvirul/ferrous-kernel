@@ -34,7 +34,7 @@ use crate::arch::x86_64::context::{
 use crate::arch::x86_64::cpu::{self, disable_interrupts, interrupts_enabled, irq_disable_depth};
 use crate::arch::x86_64::gdt;
 use crate::memory::address_space::{active_pml4_phys, AddressSpace, RegionKind, VirtualRegion};
-use crate::memory::paging::{PageTable, VirtualAddress};
+use crate::memory::paging::VirtualAddress;
 use crate::task::{FpuState, ProcessId, RegisterState, TaskControlBlock, TaskId, TaskPriority};
 
 // ---------------------------------------------------------------------------
@@ -504,16 +504,9 @@ pub unsafe fn smoke_test(boot_stack_bottom: *mut u8, boot_stack_top: *mut u8) {
     log::info!("Context switch smoke test complete");
 }
 
-/// An address space whose SHARED_USER_VA page holds `value`, sharing the
-/// kernel identity map (PML4[0]) with the current root.
+/// An address space whose SHARED_USER_VA page holds `value`.
 unsafe fn test_address_space(value: u64) -> AddressSpace {
     let mut space = AddressSpace::new().expect("AddressSpace::new");
-    // Kernel code, stacks, and TCBs live in the [0, 1 GiB) identity map: copy
-    // PML4[0] so they stay mapped after the CR3 switch (as Step 17 does).
-    let current = &*(active_pml4_phys() as *const PageTable);
-    let new = &mut *(space.pml4_phys() as *mut PageTable);
-    *new.entry_mut(0) = *current.entry(0);
-
     let va = VirtualAddress::try_new(SHARED_USER_VA).expect("canonical");
     space
         .map_region(VirtualRegion {

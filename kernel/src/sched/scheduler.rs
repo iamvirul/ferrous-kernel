@@ -13,6 +13,7 @@
 //! | [`block_current`] / [`wake`] | blocking wait / event wake-up |
 //! | [`block_current_with`] | blocking wait that cannot miss its wake-up |
 //! | [`exit_current`] | task exit |
+//! | [`spawn`] / [`spawn_user`] | new kernel task / new task of a process |
 //! | [`scheduler_tick`] | timer ISR hook (#75): accounting only, never switches |
 //! | [`preempt_if_needed`] | safe point: switches if a tick asked for it |
 //!
@@ -22,6 +23,8 @@
 //! states **under the scheduler lock**, releases the lock, and only then
 //! calls `switch_to`. No lock is ever held across a switch.
 
+use alloc::alloc::{alloc_zeroed, Layout};
+use alloc::boxed::Box;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU64, Ordering};
 
@@ -64,6 +67,39 @@ impl Default for KernelStack {
     }
 }
 
+/// Size of the kernel stack of a process's task. System calls and exceptions
+/// run on it. Starting a program is the deepest: 19 KiB in debug builds, 7 KiB
+/// in release builds. The program self-test checks that a quarter stays free.
+pub const USER_TASK_STACK_SIZE: usize = 32 * 1024;
+
+/// The kernel stack of a process's task: as [`KernelStack`], but made by the
+/// scheduler itself.
+///
+/// There is no guard page below it, so an overflow would silently overwrite
+/// the heap. It does pass the lowest bytes, though, which are 0 until then.
+#[repr(C, align(16))]
+struct UserTaskStack([u8; USER_TASK_STACK_SIZE]);
+
+impl UserTaskStack {
+    /// Bytes at the bottom that must stay 0.
+    const CANARY: usize = 64;
+
+    fn has_overflowed(&self) -> bool {
+        self.0[..Self::CANARY].iter().any(|byte| *byte != 0)
+    }
+
+    /// A zeroed stack on the heap, or `None` if there is no memory. Not
+    /// `Box::new`, which in debug builds would first build it on the caller's
+    /// stack: that is often a stack of the same size.
+    fn allocate() -> Option<Box<Self>> {
+        // SAFETY: the layout is not empty.
+        let memory = unsafe { alloc_zeroed(Layout::new::<Self>()) };
+        // SAFETY: the type is bytes, so zeroed memory of its layout is one,
+        // and it came from the allocator `Box` frees it with.
+        (!memory.is_null()).then(|| unsafe { Box::from_raw(memory.cast()) })
+    }
+}
+
 /// Task slot of the boot path, which becomes the first scheduled task.
 pub const BOOT_TASK: TaskId = TaskId::new(0);
 /// Task slot of the idle task.
@@ -82,6 +118,8 @@ pub enum SchedError {
     NoSuchTask,
     /// [`wake`] was called on a task that is not blocked.
     NotBlocked,
+    /// There is no memory for a kernel stack.
+    OutOfMemory,
 }
 
 // ---------------------------------------------------------------------------
@@ -92,12 +130,14 @@ pub enum SchedError {
 /// holds raw pointers to them across suspensions).
 struct TaskTable([UnsafeCell<Option<TaskControlBlock>>; MAX_TASKS]);
 
-// SAFETY: a slot is written (None -> Some) exactly once, by `init`/`spawn`
-// under the scheduler lock, before its id is published to the policy. It is
-// never freed (no reaping yet). After that, shared access goes through the
-// TCB's atomics (state, cpu_ticks) and short-lived `&` borrows, and the
-// register/FPU save areas are written only by `switch_to` through raw
-// pointers while no borrow is live (single CPU, interrupts disabled).
+// SAFETY: a slot is written by `init`, `spawn` and `spawn_user`, under the
+// scheduler lock, before its id is published to the policy. It is written
+// again only by `spawn_user`, for a task that has exited and been switched
+// away from: nothing schedules it any more. At any other time, shared access
+// goes through the TCB's atomics (state, cpu_ticks) and short-lived `&`
+// borrows, and the register/FPU save areas are written only by `switch_to`
+// through raw pointers while no borrow is live (single CPU, interrupts
+// disabled, which also keeps borrows and slot writes apart).
 unsafe impl Sync for TaskTable {}
 
 static TASKS: TaskTable = TaskTable([const { UnsafeCell::new(None) }; MAX_TASKS]);
@@ -105,8 +145,8 @@ static TASKS: TaskTable = TaskTable([const { UnsafeCell::new(None) }; MAX_TASKS]
 /// Raw pointer to the TCB of `id`, if that slot is populated.
 fn tcb_ptr(id: TaskId) -> Option<*mut TaskControlBlock> {
     let slot = TASKS.0.get(id.as_u64() as usize)?;
-    // SAFETY: populated slots are never written again (see `TaskTable`), so
-    // reading the discriminant cannot race a write.
+    // SAFETY: slots are written with interrupts disabled, on the only CPU (see
+    // `TaskTable`), so reading the discriminant cannot race a write.
     unsafe { (*slot.get()).as_mut().map(|t| t as *mut TaskControlBlock) }
 }
 
@@ -147,9 +187,36 @@ struct Scheduler {
     ticks: u64,
     /// Sleeping tasks, by slot (pure, host-tested: `ferrous_sched`).
     sleepers: SleepQueue<MAX_TASKS>,
+    /// Kernel stacks of the tasks of processes, by slot. A slot with a stack
+    /// here is reused once its task has exited. Kernel tasks bring their own
+    /// stacks and keep their slots.
+    user_stacks: [Option<Box<UserTaskStack>>; MAX_TASKS],
 }
 
 impl Scheduler {
+    /// Let the policy run the new task in `slot`.
+    fn admit_new(&mut self, slot: usize) -> TaskId {
+        let id = TaskId::new(slot as u64);
+        // Capacity is checked at compile time (MAX_TASKS - 1 <= queue size),
+        // and a new task cannot be queued yet, so admitting cannot fail.
+        self.policy
+            .admit(id)
+            .unwrap_or_else(|e| panic!("scheduler: admit new task {id:?}: {e:?}"));
+        id
+    }
+
+    /// The slot and stack of a process's task that has ended for good. The
+    /// running task is not one: it is still on its stack.
+    fn take_ended_user_task(&mut self) -> Option<(usize, Box<UserTaskStack>)> {
+        let current = self.policy.current();
+        let ended = |slot: usize| {
+            let id = TaskId::new(slot as u64);
+            id != current && task_state(id) == Some(TaskState::Exiting)
+        };
+        let slot = (0..MAX_TASKS).find(|&n| self.user_stacks[n].is_some() && ended(n))?;
+        self.user_stacks[slot].take().map(|stack| (slot, stack))
+    }
+
     /// Wake every sleeper whose deadline has passed and that has actually
     /// blocked (ADR-0004 §5). The rules (never early; a due sleeper that has
     /// not blocked yet is retried next tick; O(1) when nothing is due) live
@@ -270,6 +337,7 @@ pub unsafe fn init(
         kernel_root,
         ticks: 0,
         sleepers: SleepQueue::new(),
+        user_stacks: [const { None }; MAX_TASKS],
     });
     Ok(())
 }
@@ -302,14 +370,50 @@ pub fn spawn(entry: fn() -> !, stack: &'static mut KernelStack) -> Result<TaskId
     // kernel root is permanent.
     unsafe { install(slot, range.start, range.end, sched.kernel_root, Some(entry)) };
     sched.next_free_slot += 1;
+    Ok(sched.admit_new(slot))
+}
+
+/// Create the task of process `owner`, running `entry` on a kernel stack of
+/// its own in the address space rooted at `root`, and make it runnable.
+///
+/// It takes the slot and the stack of a task of a process that has ended, if
+/// there is one.
+///
+/// # Errors
+///
+/// [`SchedError::NotInitialized`], [`SchedError::TableFull`], or
+/// [`SchedError::OutOfMemory`].
+///
+/// # Safety
+///
+/// `root` must satisfy the contract of `TaskControlBlock::new`: a valid PML4
+/// that maps the kernel like every other, and that is not freed before the
+/// task has left it with [`leave_address_space`].
+pub unsafe fn spawn_user(
+    owner: ProcessId,
+    root: u64,
+    entry: fn() -> !,
+) -> Result<TaskId, SchedError> {
+    let mut guard = SCHEDULER.lock();
+    let sched = guard.as_mut().ok_or(SchedError::NotInitialized)?;
+    let (slot, stack) = match sched.take_ended_user_task() {
+        Some(reused) => reused,
+        None if sched.next_free_slot < MAX_TASKS => {
+            let stack = UserTaskStack::allocate().ok_or(SchedError::OutOfMemory)?;
+            sched.next_free_slot += 1;
+            (sched.next_free_slot - 1, stack)
+        }
+        None => return Err(SchedError::TableFull),
+    };
+    let stack = sched.user_stacks[slot].insert(stack);
+    let range = stack.0.as_mut_ptr_range();
+    // SAFETY: the slot is new, or its task has ended and is not running. The
+    // stack is on the heap, aligned by its type, and stays in `user_stacks`
+    // until the slot is reused. `root` is the caller's responsibility.
+    unsafe { install(slot, range.start, range.end, root, Some(entry)) };
     let id = TaskId::new(slot as u64);
-    // Capacity is checked at compile time (MAX_TASKS - 1 <= queue size), and
-    // a fresh id cannot be queued yet, so admitting cannot fail.
-    sched
-        .policy
-        .admit(id)
-        .unwrap_or_else(|e| panic!("scheduler: admit new task {id:?}: {e:?}"));
-    Ok(id)
+    with_tcb(id, |t| t.set_owner_pid(owner)).expect("installed above");
+    Ok(sched.admit_new(slot))
 }
 
 /// The running task, if the scheduler is initialised.
@@ -357,9 +461,37 @@ pub unsafe fn adopt_address_space(root: u64) {
     load_page_table_root(root);
 }
 
+/// Move the running task to the kernel's own page tables, so that the address
+/// space it was in can be freed.
+///
+/// # Panics
+///
+/// Before [`init`].
+pub fn leave_address_space() {
+    let root = SCHEDULER.lock().as_ref().map(|s| s.kernel_root);
+    let root = root.expect("leave_address_space before scheduler init");
+    // SAFETY: the kernel's root maps the kernel, and is permanent.
+    unsafe { adopt_address_space(root) };
+}
+
 /// Number of Ready tasks waiting for the CPU.
 pub fn runnable_count() -> usize {
     SCHEDULER.lock().as_ref().map_or(0, |s| s.policy.queued())
+}
+
+/// The most any task of a process has used of its kernel stack, in bytes.
+/// Stacks start out cleared, so this looks for the lowest byte that is not 0.
+/// For self-tests: there is no guard page below these stacks yet.
+pub fn deepest_user_task_stack() -> usize {
+    let guard = SCHEDULER.lock();
+    let stacks = guard.iter().flat_map(|s| s.user_stacks.iter().flatten());
+    stacks
+        .map(|stack| {
+            let unused = stack.0.iter().take_while(|byte| **byte == 0).count();
+            USER_TASK_STACK_SIZE - unused
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 /// State of task `id`, if it exists.
@@ -533,8 +665,8 @@ pub fn is_queued(id: TaskId) -> bool {
         .is_some_and(|s| s.policy.is_queued(id))
 }
 
-/// Terminate the running task. It is never scheduled again; its TCB slot
-/// stays (as `Exiting`) until reaping exists.
+/// Terminate the running task. It is never scheduled again. Its slot stays
+/// `Exiting`; that of a process's task is reused by [`spawn_user`].
 ///
 /// # Panics
 ///
@@ -582,6 +714,12 @@ fn schedule_in(reason: SwitchReason, irq: InterruptGuard) {
         let Some(decision) = sched.policy.switch(reason) else {
             return; // the same task keeps the CPU
         };
+        let prev_stack = &sched.user_stacks[decision.prev.as_u64() as usize];
+        assert!(
+            !prev_stack.as_ref().is_some_and(|s| s.has_overflowed()),
+            "kernel stack overflow: {:?} has overwritten the heap",
+            decision.prev
+        );
         let prev_state = match reason {
             SwitchReason::Yield | SwitchReason::Preempt => TaskState::Ready,
             SwitchReason::Block => TaskState::Blocked,

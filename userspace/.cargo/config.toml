@@ -1,0 +1,19 @@
+[build]
+target = "x86_64-unknown-none"
+
+[target.x86_64-unknown-none]
+rustflags = [
+    # A static executable at a fixed address (the loader takes nothing else),
+    # above the kernel's identity map (ADR-0003 §2). The code is position
+    # independent only because the address does not fit in 32 bits.
+    "-C", "relocation-model=pic",
+    "-C", "code-model=small",
+    "-C", "link-arg=--no-pie",
+    "-C", "link-arg=--image-base=0x100000000000",
+    # Segments with different access never share a page.
+    "-C", "link-arg=-zmax-page-size=4096",
+]
+
+[unstable]
+build-std = ["core"]
+build-std-features = ["compiler-builtins-mem"]
