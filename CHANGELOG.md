@@ -9,6 +9,16 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+---
+
+## [0.2.0] - 2026-12-25
+
+The kernel now runs programs. It boots, checks itself, and starts init, the first
+program in user space. Init starts two more programs and serves their requests; one
+of them crashes without disturbing the other, and init then shuts the system down.
+This completes Phase 2: processes, a preemptive scheduler, capabilities, and message
+passing between isolated programs. See Known Limitations below.
+
 ### Added
 
 #### Phase 2.1.1 - Task and Process Data Structures
@@ -645,6 +655,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+#### Machines with more than 1 GiB of RAM
+- The kernel reset the machine early in boot, without a message, on machines with
+  more than 1 GiB of RAM. Its page tables covered only the first GiB, and firmware
+  loads the kernel near the end of RAM. They now cover all RAM, up to 512 GiB
+  (`MemoryMap::identity_map_end`), and the kernel's frame allocator uses all of it, up
+  to the 64 GiB it can track. v0.1.0 has the same fault
+- If the kernel is loaded where it cannot map memory, it says so and halts
+- CI and the release workflow also boot with 4 GiB; `verify-boot.sh` has `--memory`
+- `make-image.sh` works again on macOS versions that refuse `mount -t msdos` without
+  root, and leaves no disk attached when it fails
+
 #### Phase 2.5.2 - Found while running programs
 - A program could halt the machine: it could set the NT flag, make a system
   call, and leave the flag to whatever task the timer had interrupted, whose
@@ -685,6 +706,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Exception common stub realigns RSP to 16 bytes before calling the handler
 - User smoke-test stub spins with `pause` after SYSRET instead of `hlt`,
   which is privileged and faults at CPL 3
+
+### Known Limitations
+
+- Single core only; no SMP
+- Release kernels do not print what programs log (ADR-0007); debug kernels do
+- Init does not notice a program that crashes without announcing its end
+- No timeouts on IPC: a server that hangs also hangs its callers
+- The programs are built into the kernel image; there is no filesystem to load them from
+- No drivers in user space, keyboard input, display output or networking
 
 ---
 
@@ -779,5 +809,6 @@ Known Limitations below.
 
 ---
 
-[Unreleased]: https://github.com/iamvirul/ferrous-kernel/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/iamvirul/ferrous-kernel/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/iamvirul/ferrous-kernel/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/iamvirul/ferrous-kernel/releases/tag/v0.1.0

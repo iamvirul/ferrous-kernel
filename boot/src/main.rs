@@ -703,7 +703,12 @@ fn efi_main() -> Status {
 
     writeln!(console, "").unwrap();
     writeln!(console, "========================================").unwrap();
-    writeln!(console, "  Ferrous Kernel UEFI Bootloader v0.1").unwrap();
+    writeln!(
+        console,
+        "  Ferrous Kernel UEFI Bootloader v{}",
+        env!("CARGO_PKG_VERSION")
+    )
+    .unwrap();
     writeln!(console, "========================================").unwrap();
     writeln!(console, "").unwrap();
 
