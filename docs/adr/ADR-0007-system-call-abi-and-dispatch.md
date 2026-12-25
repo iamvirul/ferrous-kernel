@@ -16,9 +16,9 @@ memory that user space hands it.
 
 Three properties of the current system shape the design:
 
-1. **The identity map lives in the lower half.** `[0, 1 GiB)` is mapped VA == PA
-   (supervisor-only) and is copied into every user PML4 so the kernel keeps running after
-   a CR3 switch. A pointer check that only tests "below the canonical boundary" would let
+1. **The identity map lives in the lower half.** `[0, 1 GiB)` (all of RAM since v0.2.0)
+   is mapped VA == PA (supervisor-only) and is copied into every user PML4 so the kernel
+   keeps running after a CR3 switch. A pointer check that only tests "below the canonical boundary" would let
    user space pass kernel addresses and make the kernel read them (e.g. via `sys_log`).
 2. **There is no fault fixup.** A kernel-mode page fault halts the machine, so the kernel
    must never touch an unmapped user address. It has to prove the pages are mapped first.

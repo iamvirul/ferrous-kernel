@@ -22,7 +22,8 @@ What already exists and constrains the design:
 
 1. **`RegisterState` is `repr(C)` with fixed offsets.** It holds rbx, rbp, r12–r15, rsp,
    rip and rflags at `0x00`–`0x40` (Phase 2.1.1), laid out for exactly this routine.
-2. **Every kernel stack and TCB lives in the `[0, 1 GiB)` identity map.** PML4[0] is
+2. **Every kernel stack and TCB lives in the `[0, 1 GiB)` identity map** (all of RAM since
+   v0.2.0). PML4[0] is
    copied into each user address space (ADR-0002, ADR-0007), so kernel memory has the
    same mapping under every CR3.
 3. **Interrupt masking is a per-CPU nesting count** (`InterruptGuard`, Phase 2.2.1).

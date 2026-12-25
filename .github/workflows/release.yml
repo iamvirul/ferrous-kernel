@@ -39,6 +39,9 @@ jobs:
       - name: Run boot verification
         run: ./scripts/verify-boot.sh --release --timeout 60
 
+      - name: Run boot verification with 4 GiB of RAM
+        run: ./scripts/verify-boot.sh --release --timeout 60 --memory 4G
+
   build-image:
     name: Build Disk Image
     runs-on: ubuntu-latest

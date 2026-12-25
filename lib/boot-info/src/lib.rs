@@ -499,6 +499,38 @@ impl MemoryMap {
             .filter(|d| MemoryRegionKind::from(d.ty).is_reclaimable_after_boot())
     }
 
+    /// Where the kernel's identity map has to end, so that it covers all RAM.
+    ///
+    /// Firmware loads the kernel wherever it likes, usually near the end of
+    /// RAM, so mapping less than all of it can leave the running code
+    /// unmapped. Rounded up to whole GiB, at least [`IDENTITY_MAP_MIN`] and at
+    /// most [`IDENTITY_MAP_MAX`]. Regions that are not RAM do not count: they
+    /// can lie far above it.
+    pub fn identity_map_end(&self) -> u64 {
+        let ram_end = self
+            .regions()
+            .iter()
+            .filter(|d| {
+                !matches!(
+                    MemoryRegionKind::from(d.ty),
+                    MemoryRegionKind::Mmio
+                        | MemoryRegionKind::PersistentMemory
+                        | MemoryRegionKind::Unusable
+                        | MemoryRegionKind::Reserved
+                )
+            })
+            .map(|d| {
+                d.phys_start
+                    .saturating_add(d.page_count.saturating_mul(PAGE_SIZE))
+            })
+            .max()
+            .unwrap_or(0);
+        ram_end
+            .min(IDENTITY_MAP_MAX)
+            .next_multiple_of(GIB)
+            .max(IDENTITY_MAP_MIN)
+    }
+
     /// Iterates over all regions matching the given UEFI memory type constant.
     ///
     /// Use the [`memory_type`] module constants as the `ty` argument.
@@ -522,6 +554,16 @@ impl MemoryMap {
 
 /// Physical page size on x86_64: 4 KiB.
 pub const PAGE_SIZE: u64 = 4096;
+
+/// One gibibyte: what one page directory maps.
+pub const GIB: u64 = 1 << 30;
+
+/// The identity map always covers at least the first GiB.
+pub const IDENTITY_MAP_MIN: u64 = GIB;
+
+/// The identity map has one PML4 entry, which covers 512 GiB. User addresses
+/// start right above it (ADR-0003).
+pub const IDENTITY_MAP_MAX: u64 = 512 * GIB;
 
 /// Physical frame number of the frame at physical address 0.
 ///
@@ -1498,6 +1540,95 @@ mod tests {
     // -----------------------------------------------------------------------
     // Large map (stress test at MAX_MEMORY_DESCRIPTORS)
     // -----------------------------------------------------------------------
+
+    fn identity_map_end_of(descs: &[(u32, u64, u64)]) -> u64 {
+        let descs: std::vec::Vec<_> = descs
+            .iter()
+            .map(|&(ty, start, end)| make_desc(ty, start, (end - start) / PAGE_SIZE))
+            .collect();
+        MemoryMap::parse(&make_map(&descs))
+            .unwrap()
+            .identity_map_end()
+    }
+
+    #[test]
+    fn identity_map_covers_at_least_one_gib() {
+        let end = identity_map_end_of(&[(memory_type::CONVENTIONAL, 0x1000, 256 << 20)]);
+        assert_eq!(end, GIB);
+    }
+
+    #[test]
+    fn identity_map_rounds_up_to_whole_gib() {
+        let exact = identity_map_end_of(&[(memory_type::CONVENTIONAL, 0x1000, 2 * GIB)]);
+        assert_eq!(exact, 2 * GIB);
+        let above =
+            identity_map_end_of(&[(memory_type::CONVENTIONAL, 0x1000, 2 * GIB + PAGE_SIZE)]);
+        assert_eq!(above, 3 * GIB);
+    }
+
+    #[test]
+    fn identity_map_covers_the_kernel_image_above_4_gib() {
+        // As OVMF does with 8 GiB: RAM continues above the PCI hole, and the
+        // image is loaded near its end.
+        let end = identity_map_end_of(&[
+            (memory_type::CONVENTIONAL, 0x1000, 2 * GIB),
+            (memory_type::CONVENTIONAL, 4 * GIB, 9 * GIB + (512 << 20)),
+            (
+                memory_type::LOADER_CODE,
+                9 * GIB + (512 << 20),
+                9 * GIB + (520 << 20),
+            ),
+        ]);
+        assert_eq!(end, 10 * GIB);
+    }
+
+    #[test]
+    fn identity_map_ignores_what_is_not_ram() {
+        for ty in [
+            memory_type::MMIO,
+            memory_type::MMIO_PORT_SPACE,
+            memory_type::RESERVED,
+            memory_type::UNUSABLE,
+            memory_type::PERSISTENT_MEMORY,
+            0x7000_0000, // a type nobody knows
+        ] {
+            let end = identity_map_end_of(&[
+                (memory_type::CONVENTIONAL, 0x1000, GIB),
+                (ty, 100 * GIB, 101 * GIB),
+            ]);
+            assert_eq!(end, GIB, "type {ty}");
+        }
+    }
+
+    #[test]
+    fn identity_map_covers_firmware_and_acpi_memory() {
+        for ty in [
+            memory_type::RUNTIME_SERVICES_CODE,
+            memory_type::RUNTIME_SERVICES_DATA,
+            memory_type::ACPI_RECLAIM,
+            memory_type::ACPI_NON_VOLATILE,
+        ] {
+            let end = identity_map_end_of(&[
+                (memory_type::CONVENTIONAL, 0x1000, GIB),
+                (ty, GIB, GIB + PAGE_SIZE),
+            ]);
+            assert_eq!(end, 2 * GIB, "type {ty}");
+        }
+    }
+
+    #[test]
+    fn identity_map_is_capped_even_for_absurd_maps() {
+        let huge = make_map(&[
+            make_desc(memory_type::CONVENTIONAL, 0x1000, 1),
+            make_desc(
+                memory_type::CONVENTIONAL,
+                600 * GIB,
+                u64::MAX / PAGE_SIZE / 2,
+            ),
+        ]);
+        let end = MemoryMap::parse(&huge).unwrap().identity_map_end();
+        assert_eq!(end, IDENTITY_MAP_MAX);
+    }
 
     #[test]
     fn parse_max_descriptors() {

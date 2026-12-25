@@ -36,7 +36,7 @@ use crate::ipc::{
     Message, Party,
 };
 use crate::memory::address_space::active_pml4_phys;
-use crate::memory::frame_allocator;
+use crate::memory::frame_allocator::{self, PhysFrame};
 use crate::sched::scheduler::{
     adopt_address_space, deepest_user_task_stack, exit_current, set_owner, spawn, task_state,
     yield_now, KernelStack, BOOT_TASK, MAX_TASKS, USER_TASK_STACK_SIZE,
@@ -273,6 +273,34 @@ fn programs_start_programs(parent: &Parent) {
     log::info!("[OK] 32.6) programs start programs and wait for them; refused what they may not");
 }
 
+/// Frames taken out of circulation, as runs of neighbours: a list of every
+/// frame would not fit into the kernel heap on a machine with much memory.
+#[derive(Default)]
+struct TakenFrames {
+    /// First frame number and length of each run.
+    runs: Vec<(u64, u64)>,
+}
+
+impl TakenFrames {
+    fn push(&mut self, frame: PhysFrame) {
+        match self.runs.last_mut() {
+            Some((first, count)) if *first + *count == frame.pfn() => *count += 1,
+            _ => self.runs.push((frame.pfn(), 1)),
+        }
+    }
+
+    /// The frame that was pushed last.
+    fn pop(&mut self) -> Option<PhysFrame> {
+        let (first, count) = self.runs.last_mut()?;
+        *count -= 1;
+        let frame = PhysFrame::from_pfn(*first + *count);
+        if *count == 0 {
+            self.runs.pop();
+        }
+        Some(frame)
+    }
+}
+
 /// 32.7
 fn failed_starts(parent: &Parent) {
     let owner = &parent.party.process;
@@ -311,7 +339,7 @@ fn failed_starts(parent: &Parent) {
     unchanged("no room for the handle");
 
     // Let memory run out at every single allocation in turn.
-    let mut taken = Vec::with_capacity(before.0);
+    let mut taken = TakenFrames::default();
     let mut take_or_leave = |leave: usize| {
         let _interrupts_off = disable_interrupts();
         // SAFETY (both): interrupts are off, and each frame that is freed was
@@ -319,8 +347,9 @@ fn failed_starts(parent: &Parent) {
         while free_frames() > leave {
             taken.push(unsafe { frame_allocator::allocate() }.expect("a frame"));
         }
-        while free_frames() < leave && !taken.is_empty() {
-            unsafe { frame_allocator::deallocate(taken.pop().expect("not empty")) };
+        while free_frames() < leave {
+            let Some(frame) = taken.pop() else { break };
+            unsafe { frame_allocator::deallocate(frame) };
         }
     };
     let mut needed = 0;

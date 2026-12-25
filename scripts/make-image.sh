@@ -101,6 +101,41 @@ EFI_SIZE=$(wc -c < "$EFI_BINARY")
 info "EFI binary: $EFI_BINARY (${EFI_SIZE} bytes)"
 
 # ---------------------------------------------------------------------------
+# macOS helpers
+# ---------------------------------------------------------------------------
+
+DEVICE=""
+MOUNT_POINT=""
+
+# Attach the image without mounting it. Sets DEVICE.
+attach_image() {
+    DEVICE=$(hdiutil attach -nomount "$OUTPUT" | awk 'NR == 1 {print $1}')
+    [[ -n "$DEVICE" ]] || fail "Could not attach $OUTPUT"
+}
+
+# Mount the attached image at a new directory. Sets MOUNT_POINT. Uses diskutil,
+# because recent macOS versions refuse `mount -t msdos` without root.
+mount_image() {
+    MOUNT_POINT="$(mktemp -d /tmp/ferrous-image.XXXXXX)"
+    diskutil mount "$@" -mountPoint "$MOUNT_POINT" "$DEVICE" >/dev/null
+}
+
+# Unmount and detach. Also runs when the script fails halfway, so that no disk
+# is left attached.
+release_image() {
+    if [[ -n "$DEVICE" ]]; then
+        diskutil unmount "$DEVICE" >/dev/null 2>&1 || true
+        hdiutil detach "$DEVICE" >/dev/null || warn "Could not detach $DEVICE"
+        DEVICE=""
+    fi
+    if [[ -n "$MOUNT_POINT" ]]; then
+        rmdir "$MOUNT_POINT" 2>/dev/null || true
+        MOUNT_POINT=""
+    fi
+}
+trap release_image EXIT
+
+# ---------------------------------------------------------------------------
 # Create disk image
 # ---------------------------------------------------------------------------
 
@@ -115,27 +150,22 @@ if [[ "$OS" == "Darwin" ]]; then
     dd if=/dev/zero of="$OUTPUT" bs=1m count="$IMAGE_SIZE_MB" 2>/dev/null
 
     # 2. Attach the raw image as a block device (no auto-mount).
-    DEVICE=$(hdiutil attach -nomount "$OUTPUT" | awk '{print $1}' | head -1)
+    attach_image
     info "Attached as $DEVICE"
 
     # 3. Format as FAT32 with label FERROUS.
     newfs_msdos -F 32 -v FERROUS "$DEVICE" >/dev/null
 
-    # 4. Mount at a temporary path.
-    MOUNT_POINT="$(mktemp -d /tmp/ferrous-efi.XXXXXX)"
-    mount -t msdos "$DEVICE" "$MOUNT_POINT"
-
-    # 5. Populate EFI directory structure.
+    # 4. Mount it and populate the EFI directory structure. -X: no extended
+    #    attributes, which FAT would store as an extra "._" file.
+    mount_image
     mkdir -p "$MOUNT_POINT/EFI/BOOT"
-    cp "$EFI_BINARY" "$MOUNT_POINT/EFI/BOOT/BOOTX64.EFI"
+    cp -X "$EFI_BINARY" "$MOUNT_POINT/EFI/BOOT/BOOTX64.EFI"
     info "Copied BOOTX64.EFI → EFI/BOOT/BOOTX64.EFI"
 
-    # 6. Sync, unmount, detach.
+    # 5. Unmount and detach.
     sync
-    umount "$MOUNT_POINT" || diskutil unmount "$MOUNT_POINT"
-    rmdir "$MOUNT_POINT"
-    hdiutil detach "$DEVICE" >/dev/null
-    info "Detached $DEVICE"
+    release_image
 
 else
     # -----------------------------------------------------------------------
@@ -167,21 +197,13 @@ FINAL_SIZE=$(wc -c < "$OUTPUT")
 info "Image created: $OUTPUT ($(( FINAL_SIZE / 1024 / 1024 )) MiB)"
 
 if [[ "$OS" == "Darwin" ]]; then
-    # Quick sanity check: list EFI/BOOT inside the image using hdiutil.
-    VERIFY_MOUNT="$(mktemp -d /tmp/ferrous-verify.XXXXXX)"
-    VERIFY_DEV=$(hdiutil attach -nomount "$OUTPUT" | awk '{print $1}' | head -1)
-    mount -t msdos "$VERIFY_DEV" "$VERIFY_MOUNT"
-    if [[ -f "$VERIFY_MOUNT/EFI/BOOT/BOOTX64.EFI" ]]; then
-        info "Verified: EFI/BOOT/BOOTX64.EFI present in image"
-    else
-        umount "$VERIFY_MOUNT" || true
-        hdiutil detach "$VERIFY_DEV" >/dev/null || true
-        rmdir "$VERIFY_MOUNT"
-        fail "EFI binary not found in image — something went wrong"
-    fi
-    umount "$VERIFY_MOUNT" || diskutil unmount "$VERIFY_MOUNT"
-    hdiutil detach "$VERIFY_DEV" >/dev/null
-    rmdir "$VERIFY_MOUNT"
+    # Mount the finished image again, read-only, and compare the binary.
+    attach_image
+    mount_image readOnly
+    cmp "$EFI_BINARY" "$MOUNT_POINT/EFI/BOOT/BOOTX64.EFI" \
+        || fail "EFI binary in the image is missing or differs"
+    info "Verified: EFI/BOOT/BOOTX64.EFI matches the build"
+    release_image
 else
     if mdir -i "$OUTPUT" ::/EFI/BOOT/ 2>/dev/null | grep -qi "BOOTX64"; then
         info "Verified: EFI/BOOT/BOOTX64.EFI present in image"

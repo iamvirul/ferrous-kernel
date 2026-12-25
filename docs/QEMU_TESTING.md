@@ -102,9 +102,36 @@ Adjust the OVMF path for your system:
 
 ---
 
-## Expected Output — v0.1.0 (Complete Phase 1)
+## Expected Output — v0.2.0 (Complete Phase 2)
 
-A successful boot in v0.1.0 produces the following on the serial console. This output is the authoritative reference for the `verify-boot.sh` script.
+A boot prints about 1600 lines, most of them self-tests. `scripts/verify-boot.sh`
+holds the authoritative list of lines that must appear. A successful boot ends with
+init running the first programs and shutting the system down. This is a debug build,
+without its `[DEBUG]` lines:
+
+```
+Boot complete
+[INFO ] user: init: Ferrous is up, and this is its first program
+[INFO ] user: init: started worker
+[INFO ] user: init: started crasher
+[INFO ] user: init: ready
+[INFO ] user: crasher: about to use a null pointer
+[ERROR] ferrous_kernel::task::program: process pid(<n>) crashed: #PF: Page Fault at 0x<addr>, accessing address 0x0
+[INFO ] user: init: crasher crashed (exception 14); the rest goes on
+[INFO ] user: worker: init says that 1 to 5 add up to 15
+[INFO ] user: init: worker exited with code 0
+[INFO ] user: init: every program has ended; shutting down
+[INFO ] ferrous_kernel::task::program: init has shut the system down
+[INFO ] ferrous_kernel::task::program: system halted
+```
+
+The page fault is deliberate: it shows that a crashing program leaves the rest running.
+The order of the two programs' lines can vary. Release builds do not print the `user:`
+lines (ADR-0007).
+
+## Early Boot Output — v0.1.0 (Complete Phase 1)
+
+The first part of the boot, as v0.1.0 printed it:
 
 ```
 ========================================
@@ -210,6 +237,9 @@ The boot info magic (`0xfe220b00cafe0001`) must match exactly — it validates t
 
 # Custom timeout (default 30s)
 ./scripts/verify-boot.sh --timeout 60
+
+# More RAM (default 256M). From about 3 GiB, RAM continues above 4 GiB
+./scripts/verify-boot.sh --memory 4G
 ```
 
 ### CI integration
@@ -388,17 +418,16 @@ Physical hardware testing has not been performed as of Phase 1.1. If you test on
 
 ---
 
-## Known Limitations (v0.1.0)
+## Known Limitations (v0.2.0)
 
 | Limitation | Detail | Tracked |
 |------------|--------|---------|
-| No keyboard input | Only output is implemented; no input handling. | Phase 2 |
+| No keyboard input | Only output is implemented; no input handling. | Phase 4 |
 | No display output | No framebuffer driver; all output is via serial. | Phase 4 |
-| No filesystem | No persistent storage or file system drivers. | Phase 2+ |
-| No networking | No network stack or device drivers. | Phase 2+ |
-| No user-space | Everything runs in kernel mode. | Phase 2 |
-| No SMP | Only a single CPU core is active. | Phase 2+ |
-| No interrupt-driven I/O | All I/O is polling-based. | Phase 2 (IRQ/PIT) |
+| No filesystem | Programs are built into the kernel image. | Phase 4 |
+| No networking | No network stack or device drivers. | Phase 4 |
+| No user-space drivers | The serial driver is part of the kernel. | Phase 3 |
+| No SMP | Only a single CPU core is active. | Not scheduled |
 
 ---
 

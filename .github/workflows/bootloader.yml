@@ -100,6 +100,9 @@ jobs:
     name: QEMU Boot Test
     runs-on: ubuntu-latest
     needs: build
+    env:
+      # With 4 GiB, RAM continues above 4 GiB and the kernel is loaded there.
+      BOOT_MEMORY_SIZES: 256M 4G
     steps:
       - uses: actions/checkout@v7
 
@@ -116,9 +119,10 @@ jobs:
 
       - name: Create EFI boot disk
         run: |
-          mkdir -p boot-disk/EFI/BOOT
-          cp bootloader/ferrous-boot.efi boot-disk/EFI/BOOT/BOOTX64.EFI
-          ls -la boot-disk/EFI/BOOT/
+          for memory in $BOOT_MEMORY_SIZES; do
+            mkdir -p "boot-disk-$memory/EFI/BOOT"
+            cp bootloader/ferrous-boot.efi "boot-disk-$memory/EFI/BOOT/BOOTX64.EFI"
+          done
 
       - name: Find OVMF firmware
         id: ovmf
@@ -147,28 +151,33 @@ jobs:
 
       - name: Run QEMU boot test
         run: |
-          # Pre-create the log so the upload step never fails with "file not found".
-          touch serial.log
-
           # GitHub Actions runners do not expose /dev/kvm — run in pure software
           # emulation (TCG).  This is slower but correct.  120 s gives OVMF +
           # Ferrous plenty of time; the kernel halts via `hlt` loop and QEMU
           # keeps running until timeout kills it (exit 124 → suppressed by || true).
-          timeout 120s qemu-system-x86_64 \
-            -machine q35 \
-            -drive if=pflash,format=raw,readonly=on,file="${{ steps.ovmf.outputs.ovmf_code }}" \
-            -drive format=raw,file=fat:rw:boot-disk \
-            -m 256M \
-            -serial file:serial.log \
-            -display none \
-            -no-reboot || true
+          # One machine per memory size, all at once.
+          for memory in $BOOT_MEMORY_SIZES; do
+            # Pre-create the log so the upload step never fails with "file not found".
+            touch "serial-$memory.log"
+            timeout 120s qemu-system-x86_64 \
+              -machine q35 \
+              -drive if=pflash,format=raw,readonly=on,file="${{ steps.ovmf.outputs.ovmf_code }}" \
+              -drive format=raw,file=fat:rw:"boot-disk-$memory" \
+              -m "$memory" \
+              -serial "file:serial-$memory.log" \
+              -display none \
+              -no-reboot &
+          done
+          wait
 
-          echo "=== Serial Output ==="
-          cat serial.log
+          for memory in $BOOT_MEMORY_SIZES; do
+            echo "=== Serial Output ($memory) ==="
+            cat "serial-$memory.log"
+          done
 
       - name: Verify boot output
         run: |
-          # Every string in this list must appear in serial.log.
+          # Every string in this list must appear in every serial log.
           # A missing string fails the job and surfaces the gap clearly.
           EXPECTED=(
             # Phase 1.1 — bare metal boot
@@ -183,6 +192,7 @@ jobs:
             # Phase 1.3.3 — virtual memory / page tables
             "CR3 loaded — kernel page tables active"
             "Higher-half alias verified"
+            "[OK] Kernel frame allocator has all usable RAM"
 
             # Phase 1.3.4 — page table management
             "Page table management smoke test"
@@ -267,29 +277,33 @@ jobs:
           )
 
           FAILED=0
-          for s in "${EXPECTED[@]}"; do
-            if grep -qF "$s" serial.log; then
-              echo "[PASS] $s"
+          for memory in $BOOT_MEMORY_SIZES; do
+            LOG="serial-$memory.log"
+            echo "=== $memory ==="
+            for s in "${EXPECTED[@]}"; do
+              if grep -qF "$s" "$LOG"; then
+                echo "[PASS] $s"
+              else
+                echo "[FAIL] NOT FOUND ($memory): $s"
+                FAILED=1
+              fi
+            done
+
+            for s in "KERNEL PANIC" "KERNEL EXCEPTION"; do
+              if grep -qF "$s" "$LOG"; then
+                echo "[FAIL] ($memory) $s"
+                FAILED=1
+              fi
+            done
+
+            # Confirm trace is absent (filtered by Debug ceiling).
+            if grep -qF "smoke: trace level" "$LOG"; then
+              echo "[FAIL] ($memory) TRACE record appeared — should be filtered at Debug"
+              FAILED=1
             else
-              echo "[FAIL] NOT FOUND: $s"
-              FAILED=1
+              echo "[PASS] trace record correctly absent"
             fi
           done
-
-          # Confirm trace is absent (filtered by Debug ceiling).
-          for s in "KERNEL PANIC" "KERNEL EXCEPTION"; do
-            if grep -qF "$s" serial.log; then
-              echo "[FAIL] $s"
-              FAILED=1
-            fi
-          done
-
-          if grep -qF "smoke: trace level" serial.log; then
-            echo "[FAIL] TRACE record appeared — should be filtered at Debug"
-            FAILED=1
-          else
-            echo "[PASS] trace record correctly absent"
-          fi
 
           exit $FAILED
 
@@ -298,7 +312,7 @@ jobs:
         if: always()
         with:
           name: qemu-serial-log
-          path: serial.log
+          path: serial-*.log
           retention-days: 7
 
   docs:
