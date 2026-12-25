@@ -625,6 +625,15 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   memory at each allocation in turn.
 - 38 mutants, 37 caught. The other needs real hardware to show.
 
+#### Phases 2.5.1 and 2.5.3 - Init and the First Programs (ADR-0003)
+- `userspace/init` is the first program. The kernel starts it when boot is
+  done. It starts others, answers their requests, and collects them.
+- When init ends, the machine halts: exit code 0 is a shutdown, and anything
+  else an error.
+- `userspace/worker` gets a log capability from init and lets it do sums.
+  `userspace/crasher` uses a null pointer. The worker and init go on.
+- Every success criterion of Phase 2 is met.
+
 #### Documentation and Tooling
 - README badges: CI, Release, CodeQL, latest release version, license,
   Rust language, and architecture

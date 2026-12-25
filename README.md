@@ -51,7 +51,7 @@ This is **not** a Linux replacement. It's a long-term research project exploring
 
 ## Current Status
 
-- **Phase:** Phase 2 — Core Kernel Services (Current)
+- **Phase:** Phase 2 — Core Kernel Services (Complete); Phase 3 is next
 - **Version:** v0.1.0 (Stable Foundation)
 - **Target Architecture:** x86_64 (ARM64 planned)
 - **Target Environment:** Server / Cloud / Research
@@ -178,7 +178,7 @@ Established structure, documentation, and development environment.
 ### Phase 1: Proof of Life (Q2-Q3 2026) — Complete
 Boot via UEFI, comprehensive memory management, and structured serial logging. Established the bare-metal foundation for the kernel.
 
-### Phase 2: Core Kernel (Q4 2026 - Q2 2027) — Current
+### Phase 2: Core Kernel (Q4 2026 - Q2 2027) — Complete
 Scheduler, IPC, capability system, first user-space program.
 
 ### Phase 3: Isolation (Q3-Q4 2027)
