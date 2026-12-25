@@ -18,6 +18,7 @@ members = [
     "lib/sched",
     "lib/cap",
     "lib/ipc",
+    "lib/elf",
 ]
 resolver = "2"
 

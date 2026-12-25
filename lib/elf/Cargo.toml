@@ -1,0 +1,16 @@
+[package]
+name = "ferrous-elf"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Validation of ELF program images for Ferrous (pure, no_std)"
+
+[dependencies]
+# Pure no_std code: no dependencies by design.
+
+[lints.rust]
+# Judges untrusted input: no unsafe code, ever.
+unsafe_code = "forbid"
+warnings = "warn"
