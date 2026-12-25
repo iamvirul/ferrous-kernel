@@ -46,7 +46,7 @@ jobs:
           # Pinned: newer nightlies' compiler_builtins reference fmal/rintl,
           # which are undefined on x86_64-unknown-uefi (debug link fails).
           toolchain: nightly-2026-06-29
-          components: clippy
+          components: clippy, rust-src
 
       - name: Run clippy (workspace)
         run: cargo clippy --workspace --all-targets -- -D warnings
@@ -62,6 +62,7 @@ jobs:
         uses: dtolnay/rust-toolchain@5b842231ba77f5c045dba54ac5560fed2db780e2 # nightly
         with:
           toolchain: nightly-2026-06-29
+          components: rust-src # the kernel builds userspace/ (ADR-0003 §7)
 
       - name: Check workspace
         run: cargo check --workspace
@@ -101,10 +102,13 @@ jobs:
         uses: dtolnay/rust-toolchain@5b842231ba77f5c045dba54ac5560fed2db780e2 # nightly
         with:
           toolchain: nightly-2026-06-29
+          components: rust-src # the kernel builds userspace/ (ADR-0003 §7)
 
-      - name: Run tests
-        run: cargo test --workspace
-        continue-on-error: true
+      # The kernel and the bootloader cannot run on the host. Their tests run at
+      # boot (bootloader.yml). Everything else is pure and has unit tests.
+      # Documentation examples are left out: several older ones do not compile.
+      - name: Run unit tests
+        run: cargo test --workspace --exclude ferrous-kernel --exclude ferrous-boot --lib --tests
 
   docs:
     name: Documentation Check
@@ -116,6 +120,7 @@ jobs:
         uses: dtolnay/rust-toolchain@5b842231ba77f5c045dba54ac5560fed2db780e2 # nightly
         with:
           toolchain: nightly-2026-06-29
+          components: rust-src # the kernel builds userspace/ (ADR-0003 §7)
 
       - name: Check documentation
         run: cargo doc --workspace --no-deps
