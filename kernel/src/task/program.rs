@@ -11,7 +11,8 @@
 //!
 //! [`end_current`] is the only way out, for `sys_exit` and for a crash. It runs
 //! as the task that ends, frees everything the process held except the stack
-//! it is standing on, and never returns.
+//! it is standing on, and never returns. When it is init that ends, so does
+//! everything else: the machine halts (ADR-0003 §6).
 //!
 //! # Waiting
 //!
@@ -27,9 +28,9 @@ use ferrous_syscall::{ExitStatus, BOOTSTRAP_HANDLE};
 use super::elf::{self, LoadError};
 use super::process::ProgramMemory;
 use super::{registry, Process, ProcessCreateError, ProcessId, ProcessState, TaskId};
-use crate::arch::x86_64::cpu::disable_interrupts;
+use crate::arch::x86_64::cpu::{disable_interrupts, halt_forever};
 use crate::arch::x86_64::syscall::jump_to_user_mode;
-use crate::cap::{mint_into, CapError, CapHandle, CarriedCap, ObjectRef, Rights};
+use crate::cap::{mint_into, CapError, CapHandle, CarriedCap, ObjectRef, Rights, INIT_MANIFEST};
 use crate::memory::address_space::{AddressSpace, RegionKind, VirtualRegion};
 use crate::memory::paging::VirtualAddress;
 use crate::sched::scheduler::{self, SchedError, MAX_TASKS};
@@ -164,7 +165,7 @@ pub fn prepare(
 
 impl Prepared {
     /// A process whose memory the caller has set up, except for the stack. For
-    /// init and for the self-test program that is not an ELF file.
+    /// init, and for the self-test program that is not an ELF file.
     ///
     /// `process` may be registered already.
     pub fn with_memory(process: Arc<Process>, memory: ProgramMemory) -> Self {
@@ -275,11 +276,42 @@ fn enter_program() -> ! {
     unsafe { jump_to_user_mode(entry, INITIAL_RSP) }
 }
 
+/// The init program (`userspace/init`).
+static INIT: &[u8] = include_bytes!(env!("FERROUS_INIT_ELF"));
+
+/// Start init, in the process that was created for it (ADR-0012).
+///
+/// # Panics
+///
+/// If that process does not exist, holds anything but the manifest, or cannot
+/// be started. The system is of no use without init.
+pub fn start_init() {
+    let process = registry::lookup(registry::INIT_PID).expect("init was created");
+    assert_eq!(
+        process.capabilities().occupied(),
+        1 + INIT_MANIFEST.len(),
+        "init holds itself and the manifest"
+    );
+    let memory = {
+        let _interrupts_off = disable_interrupts();
+        // SAFETY: interrupts are off on the only CPU, and the frame allocator
+        // was initialised long ago.
+        let mut space = unsafe { AddressSpace::new() }.expect("memory for init");
+        // SAFETY: as above.
+        let entry = unsafe { elf::load(INIT, &mut space) }.expect("init can be loaded");
+        ProgramMemory { space, entry }
+    };
+    log::info!("starting init ({} bytes)", INIT.len());
+    let started = Prepared::with_memory(process, memory).start();
+    started.expect("init can be started");
+}
+
 // ---------------------------------------------------------------------------
 // Ending
 // ---------------------------------------------------------------------------
 
-/// End the running task's process, which has exited or crashed.
+/// End the running task's process, which has exited or crashed. If it is init,
+/// halt the machine.
 ///
 /// # Panics
 ///
@@ -290,8 +322,25 @@ pub fn end_current(status: ExitStatus) -> ! {
         let _interrupts_off = disable_interrupts();
         let process = registry::current().expect("only a process can end");
         end(&process, status);
+        if process.id == registry::INIT_PID {
+            halt_without_init(status);
+        }
     }
     scheduler::exit_current()
+}
+
+/// Init has ended with `status`. That is how the system is shut down, or it
+/// is a failure that nothing can recover from.
+fn halt_without_init(status: ExitStatus) -> ! {
+    match status {
+        ExitStatus::Exited(0) => log::info!("init has shut the system down"),
+        ExitStatus::Exited(code) => log::error!("init failed: it exited with code {code}"),
+        ExitStatus::Crashed(vector) => {
+            log::error!("init failed: it crashed with exception {vector}");
+        }
+    }
+    log::info!("system halted");
+    halt_forever()
 }
 
 fn end(process: &Process, status: ExitStatus) {

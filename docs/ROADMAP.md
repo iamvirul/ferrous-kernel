@@ -1,7 +1,7 @@
 # Ferrous Kernel - Development Roadmap
 
-**Last Updated:** 2026-05-17
-**Status:** Phase 2 — Core Kernel Services (Current)
+**Last Updated:** 2026-12-25
+**Status:** Phase 2 — Core Kernel Services (Complete); Phase 3 is next
 
 ---
 
@@ -10,7 +10,7 @@
 This roadmap outlines the development path for Ferrous, a next-generation operating system kernel written in Rust. This is a research-grade, long-term project focused on security, isolation, and modern workload support.
 
 **Project Duration Estimate:** Multi-year effort
-**Current Phase:** Phase 2 — Core Kernel Services
+**Current Phase:** Phase 2 is complete; Phase 3 — Isolation & Fault Containment is next
 
 ---
 
@@ -218,19 +218,19 @@ Every milestone must advance these core goals:
 
 | Task | Issue | Status | Priority |
 |------|-------|--------|----------|
-| 2.5.1 Minimal Init Process | #84 | Design proposed (ADR-0003) | Critical |
+| 2.5.1 Minimal Init Process | #84 | Complete (ADR-0003) | Critical |
 | 2.5.2 Core Syscalls (exit, yield, send, receive) | #85 | Complete (ADR-0003) | Critical |
-| 2.5.3 Load and Execute First Userspace Binary | #86 | Design proposed (ADR-0003) | Critical |
+| 2.5.3 Load and Execute First Userspace Binary | #86 | Complete (ADR-0003) | Critical |
 
 **Dependencies:** 2.1 through 2.4 must be complete.
 
 ### Success Criteria
 
-- [ ] Can load and run a simple userspace program
-- [ ] Program can send/receive messages via IPC
-- [ ] Scheduler switches between multiple tasks
-- [ ] Capabilities prevent unauthorized access
-- [ ] Kernel remains stable when a user-space task crashes
+- [x] Can load and run a simple userspace program
+- [x] Program can send/receive messages via IPC
+- [x] Scheduler switches between multiple tasks
+- [x] Capabilities prevent unauthorized access
+- [x] Kernel remains stable when a user-space task crashes
 
 ---
 

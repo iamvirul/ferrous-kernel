@@ -8,10 +8,17 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Each program, and the variable that `include_bytes!` finds it by.
-const PROGRAMS: [(&str, &str); 2] = [
-    ("probe", "FERROUS_PROBE_ELF"),
-    ("fresh", "FERROUS_FRESH_ELF"),
+/// Programs that init contains, and the variable by which its
+/// `include_bytes!` finds each. (package, program, variable)
+const STARTED_BY_INIT: [(&str, &str, &str); 2] = [
+    ("worker", "worker", "FERROUS_WORKER_ELF"),
+    ("crasher", "crasher", "FERROUS_CRASHER_ELF"),
+];
+/// The same for the kernel: init, and the programs of its self-test.
+const STARTED_BY_KERNEL: [(&str, &str, &str); 3] = [
+    ("init", "init", "FERROUS_INIT_ELF"),
+    ("probe", "probe", "FERROUS_PROBE_ELF"),
+    ("probe", "fresh", "FERROUS_FRESH_ELF"),
 ];
 const TARGET: &str = "x86_64-unknown-none";
 
@@ -26,19 +33,30 @@ fn main() {
     // A directory of its own: the build that runs this script holds the lock
     // on its target directory.
     let output = PathBuf::from(var("OUT_DIR")).join("userspace");
-    build(&userspace, &output);
-    for (name, variable) in PROGRAMS {
-        let elf = output.join(TARGET).join("release").join(name);
-        println!("cargo:rustc-env={variable}={}", elf.display());
+    let elf = |program: &str| output.join(TARGET).join("release").join(program);
+    build(
+        &userspace,
+        &output,
+        &STARTED_BY_INIT.map(|(package, ..)| package),
+        &[],
+    );
+    let inside_init = STARTED_BY_INIT.map(|(_, program, variable)| (variable, elf(program)));
+    let packages = STARTED_BY_KERNEL.map(|(package, ..)| package);
+    build(&userspace, &output, &packages, &inside_init);
+    for (_, program, variable) in STARTED_BY_KERNEL {
+        println!("cargo:rustc-env={variable}={}", elf(program).display());
     }
 }
 
-fn build(userspace: &Path, output: &Path) {
+/// Build `packages` into `output`, with `variables` set for `env!`.
+fn build(userspace: &Path, output: &Path, packages: &[&str], variables: &[(&str, PathBuf)]) {
     let mut cargo = Command::new(var("CARGO"));
     cargo
         .current_dir(userspace)
         .args(["build", "--release", "--target", TARGET, "--target-dir"])
         .arg(output)
+        .args(packages.iter().flat_map(|package| ["--package", package]))
+        .envs(variables.iter().map(|(name, path)| (name, path)))
         // `build-std`, in userspace/.cargo/config.toml, is unstable. This
         // allows it on the stable toolchain, which most people use here.
         .env("RUSTC_BOOTSTRAP", "1");

@@ -391,7 +391,12 @@ EXPECTED_STRINGS=(
     "[OK] 32.7) a failed start leaves nothing: bad images, full tables, and out of memory at each of"
     "[OK] 32.8) a status is collected once, or by all who wait; orphans clean up"
     "[OK] Program smoke test complete"
-    "Kernel halting. Exception handlers active"
+
+    # Phase 2.5.1, 2.5.3 — init and the programs it starts (ADR-0003 §6).
+    # The kernel's own lines; the programs' are below, in debug builds only.
+    "Boot complete"
+    "init has shut the system down"
+    "system halted"
 )
 
 # Extended regular expressions that must match (for values that vary).
@@ -419,6 +424,15 @@ if [[ "$BUILD_MODE" == "debug" ]]; then
         "user: all syscall checks passed"
         # The embedded newline is escaped, so this stays one `user:` line.
         "user: \\n[OK] forged by ring 3"
+        "user: init: Ferrous is up, and this is its first program"
+        "user: init: started worker"
+        "user: init: started crasher"
+        "user: init: ready"
+        "user: worker: init says that 1 to 5 add up to 15"
+        "user: init: worker exited with code 0"
+        "user: crasher: about to use a null pointer"
+        "user: init: crasher crashed (exception 14); the rest goes on"
+        "user: init: every program has ended; shutting down"
     )
 fi
 

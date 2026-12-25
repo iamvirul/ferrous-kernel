@@ -329,14 +329,14 @@ ADR-0012 (a parent holds a capability to its child).
   another than there are task slots; each kind of crash; malformed images; spawn and wait errors.
 
 **#84, init:**
-- [ ] `userspace/init`: banner, then a loop that receives requests and dispatches them.
-- [ ] The kernel starts it last, and halts when it ends.
+- [x] `userspace/init`: banner, then a loop that receives requests and dispatches them.
+- [x] The kernel starts it last, and halts when it ends.
 
 **#86, the whole of Phase 2:**
-- [ ] A second program, spawned by init. They run round-robin and exchange messages.
-- [ ] A program that dereferences a null pointer, while the rest goes on.
-- [ ] Init shuts down. `verify-boot.sh` checks the sequence.
-- [ ] Docs: ARCHITECTURE, ROADMAP with the Phase 2 success criteria, CHANGELOG.
+- [x] A second program, spawned by init. They run round-robin and exchange messages.
+- [x] A program that dereferences a null pointer, while the rest goes on.
+- [x] Init shuts down. `verify-boot.sh` checks the sequence.
+- [x] Docs: ARCHITECTURE, ROADMAP with the Phase 2 success criteria, CHANGELOG.
 
 ---
 
@@ -389,6 +389,18 @@ ADR-0012 (a parent holds a capability to its child).
 
   Validated in QEMU in debug and release builds by boot checks 32.1–32.8. 37 of 38 mutants are caught.
   The other lets DF into the kernel, which QEMU's emulator clears by itself.
+- 2026-12-25: #84 and #86 implemented together, because init's requests need a program that makes them:
+  - `userspace/init`, with the requests as a library for other programs; `userspace/worker` and
+    `userspace/crasher`, which are embedded in init and started by it;
+  - `program::start_init`, and halting when init ends.
+
+  *As built:* a program tells init before it ends, and init then waits for it. Init does not notice one
+  that crashes without a word, because it cannot wait for messages and for a process at once (see
+  Negative). #84 also lists a capability for scheduler control. There is nothing yet that it would allow,
+  so the manifest of ADR-0012 stays as it is.
+
+  Validated in QEMU in debug and release builds. Boots in which init crashes, init panics, and a program
+  ends unexpectedly each halt with an error that says so.
 
 ---
 

@@ -1,0 +1,16 @@
+[package]
+name = "worker"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Works together with init through messages"
+
+[dependencies]
+ferrous-userspace.workspace = true
+init = { path = "../init" }
+
+[lints.rust]
+unsafe_code = "forbid"
+warnings = "warn"

@@ -1,0 +1,16 @@
+[package]
+name = "crasher"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Crashes, to show that nothing else does"
+
+[dependencies]
+ferrous-userspace.workspace = true
+init = { path = "../init" }
+
+[lints.rust]
+unsafe_code = "allow"
+warnings = "warn"

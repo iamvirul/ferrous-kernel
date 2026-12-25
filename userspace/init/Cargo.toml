@@ -1,0 +1,16 @@
+[package]
+name = "init"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "The first program: starts the others, serves them, and shuts the system down"
+
+[dependencies]
+ferrous-userspace.workspace = true
+ferrous-syscall.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+warnings = "warn"

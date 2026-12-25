@@ -244,15 +244,15 @@ The privileged kernel core consists of six major subsystems:
 4. Virtual memory initialization (page tables) — **complete (v0.1.0)**
 5. Kernel heap allocation setup — **complete (v0.1.0)**
 6. Serial console driver and structured logging — **complete (v0.1.0)**
-7. Interrupt subsystem initialization — Phase 2.2.4
-8. Core subsystems initialization (scheduler, IPC, capabilities) — Phase 2.2 / 2.3 / 2.4
-9. Create initial kernel task — Phase 2.1
-10. Load and execute init process (first user-space) — Phase 2.1.3
+7. Interrupt subsystem initialization — **complete (Phase 2.2.4)**
+8. Core subsystems initialization (scheduler, IPC, capabilities) — **complete (Phases 2.2–2.4)**
+9. Self-tests, in every build — **complete**
+10. Load and execute init (`userspace/init`), which starts the other programs. The machine halts when it ends — **complete (Phase 2.5, ADR-0003)**
 
 **Core Abstractions**:
 - `BootInfo` - Boot-time information (memory map, firmware tables)
 - `EarlyAllocator` - Bootstrap memory allocator
-- `InitProcess` - First user-space process
+- `program::start_init` - Starts init in the process that holds the initial capabilities (`kernel/src/task/program.rs`)
 
 **Related Documents**:
 - Detailed design: `docs/BOOT_ARCHITECTURE.md` (Phase 0 deliverable)
@@ -276,8 +276,8 @@ Ferrous provides a capability-based system call interface:
 - `endpoint_create(factory)` - Create new IPC endpoint (requires `EndpointFactory`; implemented)
 - `endpoint_close(endpoint)` - Close an endpoint for everyone (requires `CONTROL`; implemented)
 - `create_resource_group(caps)` - Create resource group (requires capability)
-- `yield()` - Voluntary context switch
-- `exit(status)` - Terminate process
+- `yield()` - Voluntary context switch (implemented)
+- `exit(status)` - Terminate process (implemented)
 
 **Memory System Calls**:
 - `map(region, flags)` - Map memory region (requires capability)
@@ -285,8 +285,8 @@ Ferrous provides a capability-based system call interface:
 - `share_memory(size, caps)` - Create shared memory region
 
 **Process System Calls**:
-- `spawn(executable, caps)` - Create new process (requires capability)
-- `wait(process)` - Wait for process termination
+- `spawn(frames, image, gift)` - Create new process with one capability (requires `FrameAllocator`; implemented)
+- `wait(process)` - Wait for process termination (requires `READ`; implemented)
 - `kill(process, signal)` - Send signal to process (requires capability)
 
 **Design Philosophy**:
@@ -321,7 +321,7 @@ Ferrous provides a capability-based system call interface:
 - Failures do not affect kernel or other services
 
 **Fault Containment**:
-- Service crash → process termination, no kernel panic
+- Service crash → process termination, no kernel panic (implemented, ADR-0003)
 - Kernel can restart service (Phase 3)
 - Dependent services receive error notifications via IPC
 - State recovery mechanisms (Phase 3)
