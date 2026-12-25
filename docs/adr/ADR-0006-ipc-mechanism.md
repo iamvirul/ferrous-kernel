@@ -220,6 +220,7 @@ same `EPIPE`, so callers do not have to handle a race.
   reused. Otherwise a later match would wake a stranger.
 - **#83: message capabilities** are resolved while the sender is still blocked, so its table is
   alive. A capability revoked in the meantime must fail the transfer, not vanish silently.
+  *([ADR-0015](ADR-0015-ipc-capabilities.md) proposes to resolve them when the message is sent.)*
 
 ---
 
