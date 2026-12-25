@@ -366,8 +366,8 @@ EXPECTED_STRINGS=(
     # syscall result itself and exits with code 0 only if all 89 checks
     # passed (a non-zero code names the failing check), so this line proves
     # the dispatcher, the error encoding, repeated SYSCALL/SYSRET, and
-    # (checks 15-37, ADR-0011) the capability syscalls. It runs as init, so
-    # checks 38-45 cover its initial capabilities and sys_log (ADR-0012), and
+    # (checks 15-37, ADR-0011) the capability syscalls. It runs with init's
+    # manifest, so checks 38-45 cover its initial capabilities and sys_log (ADR-0012), and
     # checks 46-53 creating and closing an endpoint (ADR-0006). In checks
     # 54-70 it talks to a server process, so it is switched out and resumed
     # in its own address space (ADR-0013). In checks 71-81 they exchange
@@ -377,6 +377,21 @@ EXPECTED_STRINGS=(
     "sys_exit: process exited with code 0"
     # Logged after sys_exit by the task whose call the program left unanswered.
     "[OK] 18.3) sys_exit releases an unanswered caller, its endpoints and its buffers"
+
+    # Phase 2.5.2 — Programs: start, end, crash, wait (ADR-0003)
+    "[OK] 32.1) a program yields and exits, and its code is seen"
+    "#PF: Page Fault at 0x"
+    "accessing address 0x0"
+    "crashed: #GP: General Protection Fault at 0x"
+    "[OK] 32.2) 12 kinds of crash each end only the program that caused it"
+    "[OK] 32.3) flags that a program sets do not reach the kernel"
+    "[OK] 32.4) endpoints, buffers, capabilities and callers of a crashed program"
+    "[OK] 32.5) task slots and kernel stacks are used again; 8 programs at once"
+    "[OK] 32.6) programs start programs and wait for them; refused what they may not"
+    "[OK] 32.7) a failed start leaves nothing: bad images, full tables, and out of memory at each of"
+    "[OK] 32.8) a status is collected once, or by all who wait; orphans clean up"
+    "[OK] Program smoke test complete"
+    "Kernel halting. Exception handlers active"
 )
 
 # Extended regular expressions that must match (for values that vary).
@@ -393,7 +408,7 @@ EXPECTED_PATTERNS=(
     # Phase 2.3.2: the baseline depends on earlier boot steps.
     "\\[OK\\] 25\\.5\\) no leaked derivation nodes \\([0-9]+ live after teardown\\)"
     # Phase 2.3.3: pids depend on how many processes earlier steps created.
-    "\\[OK\\] 18\\.2\\) Ring-3 program runs as init, process 1; delegation target is process [1-9][0-9]*"
+    "\\[OK\\] 18\\.2\\) Ring-3 program runs with init's manifest as process [0-9]+; delegation target is process [1-9][0-9]*"
 )
 
 # sys_log output is compiled out of release kernels (ADR-0007), so the

@@ -605,6 +605,26 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   capability to a server and uses the one it gets back.
 - 31 mutants, all caught. A full derivation tree during a send is not tested.
 
+#### Phase 2.5.2 - Core System Calls and Programs (ADR-0003)
+- Real programs: a process owns its address space, and is started from an ELF
+  image with `sys_process_spawn` (19). It passes the child one capability.
+  `sys_process_wait` (20) tells how a child ended. New errno `ENOEXEC`.
+- An exception in ring 3 ends the process that caused it. It used to halt the
+  machine.
+- Exit and crash free everything: memory, page tables, endpoints, buffers,
+  capabilities. Task slots and kernel stacks are used again.
+- `lib/elf` judges images, which may come from any program. `lib/userspace` is
+  the library programs are written with. `userspace/` holds the programs,
+  built and embedded by the kernel's build script (needs `rust-src`).
+- Every page is cleared before a program sees it, and no program can map
+  memory below 512 GiB, where all address spaces share the kernel's tables.
+- The ring-3 self-test program is an ordinary process now, and boot goes on
+  after it. CI checks that the boot gets to its end without a panic.
+- Boot smoke test 32.1–32.8: exits, 12 kinds of crash, everything a crashed
+  program held, more programs than task slots, and a start that runs out of
+  memory at each allocation in turn.
+- 38 mutants, 37 caught. The other needs real hardware to show.
+
 #### Documentation and Tooling
 - README badges: CI, Release, CodeQL, latest release version, license,
   Rust language, and architecture
@@ -615,6 +635,17 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   v0.1.0 completion status
 
 ### Fixed
+
+#### Phase 2.5.2 - Found while running programs
+- A program could halt the machine: it could set the NT flag, make a system
+  call, and leave the flag to whatever task the timer had interrupted, whose
+  return then faulted in the kernel.
+- Mapping memory lost up to two page-table frames when it ran out of memory
+  halfway.
+- The kernel heap's lock left interrupts on. A system call that allocates could
+  have waited forever for a task that was interrupted while allocating.
+- The unit tests did not run in CI. The step failed at linking, and its failure
+  was ignored. It runs the tests of the pure crates now, and can fail.
 
 #### Phase 2.4.3 - Stale translations after unmapping
 - Unmapping a page did not flush the TLB, so memory of the active address

@@ -7,6 +7,7 @@ on:
       - 'boot/**'
       - 'kernel/**'
       - 'lib/**'
+      - 'userspace/**'
       - '.github/workflows/bootloader.yml'
   pull_request:
     branches: [ main ]
@@ -14,6 +15,7 @@ on:
       - 'boot/**'
       - 'kernel/**'
       - 'lib/**'
+      - 'userspace/**'
       - '.github/workflows/bootloader.yml'
 
 permissions:
@@ -255,6 +257,11 @@ jobs:
             "ELF loader smoke test (Phase 2.1.3)"
             "[OK] 16.1) ELF loader tests passed"
             "[OK] ELF loader smoke test complete"
+
+            # The last line of the boot: every self-test before it passed,
+            # because a failed one panics. scripts/verify-boot.sh lists them.
+            "[OK] Program smoke test complete"
+            "Kernel halting. Exception handlers active"
           )
 
           FAILED=0
@@ -268,6 +275,13 @@ jobs:
           done
 
           # Confirm trace is absent (filtered by Debug ceiling).
+          for s in "KERNEL PANIC" "KERNEL EXCEPTION"; do
+            if grep -qF "$s" serial.log; then
+              echo "[FAIL] $s"
+              FAILED=1
+            fi
+          done
+
           if grep -qF "smoke: trace level" serial.log; then
             echo "[FAIL] TRACE record appeared — should be filtered at Debug"
             FAILED=1

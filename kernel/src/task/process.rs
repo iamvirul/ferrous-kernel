@@ -1,9 +1,13 @@
 //! Process structure and related types (Phase 2.1.1).
 
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicU8, AtomicUsize, Ordering};
+
+use ferrous_syscall::ExitStatus;
 
 use super::TaskId;
 use crate::cap::{CapError, CapabilitySpace, ObjectId, OutOfMemory};
+use crate::memory::address_space::AddressSpace;
+use crate::sync::IrqSpinLock;
 
 /// Maximum number of tasks a single process may own simultaneously.
 ///
@@ -40,6 +44,12 @@ impl ProcessId {
     pub const fn object_id(self) -> ObjectId {
         ObjectId::new(self.0 as u32, (self.0 >> 32) as u32)
     }
+
+    /// The process a capability names: the inverse of
+    /// [`object_id`](Self::object_id).
+    pub const fn from_object_id(id: ObjectId) -> Self {
+        Self((id.generation() as u64) << 32 | id.index() as u64)
+    }
 }
 
 impl core::fmt::Display for ProcessId {
@@ -57,11 +67,11 @@ impl core::fmt::Display for ProcessId {
 /// # State machine
 ///
 /// ```text
-///   Active ──(exit called)──► Exiting ──(resources freed)──► Zombie
+///   Active ──(exits or crashes)──► Exiting ──(resources freed)──► Zombie
 /// ```
 ///
-/// A `Zombie` process retains its PID and exit code until the parent collects
-/// them (Phase 2.1.5 syscall interface).
+/// A `Zombie` process keeps its pid and how it ended until its parent has
+/// collected that, or has ended itself (ADR-0003 §5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ProcessState {
@@ -69,7 +79,7 @@ pub enum ProcessState {
     Active = 0,
     /// Exit in progress; tasks being torn down, resources being freed.
     Exiting = 1,
-    /// All resources freed; exit code available for parent collection.
+    /// All resources freed; its status can be collected.
     Zombie = 2,
 }
 
@@ -149,22 +159,38 @@ pub enum ProcessTaskError {
 }
 
 // ---------------------------------------------------------------------------
+// ProgramMemory
+// ---------------------------------------------------------------------------
+
+/// The address space of a process and where its program starts.
+pub struct ProgramMemory {
+    /// Everything the program can access.
+    pub space: AddressSpace,
+    /// Address of its first instruction.
+    pub entry: u64,
+}
+
+// ---------------------------------------------------------------------------
 // Process
 // ---------------------------------------------------------------------------
 
-/// Address-space owner that groups one or more tasks.
+/// "None" in the atomics below. Neither a pid nor an [`ExitStatus`].
+const NONE: u64 = u64::MAX;
+
+/// One address space, one capability space and the tasks that use them
+/// (ADR-0003 §1).
 ///
 /// A `Process` holds:
 /// - A unique [`ProcessId`].
 /// - An atomic [`ProcessState`].
 /// - A fixed-capacity list of owned [`TaskId`]s.
-/// - An exit code (meaningful only in `Exiting`/`Zombie` states).
+/// - Who may collect how it ended, and that status once it has.
 /// - Its [`CapabilitySpace`] (Phase 2.3.1, ADR-0005), which has its own lock.
-/// - A stub for the address space (Phase 2.1.2).
+/// - Its [`ProgramMemory`], while it runs a program.
 ///
 /// # Synchronization
 ///
-/// `state` and `exit_code` use atomic operations.  The `task_ids` array is
+/// `state`, `parent` and `status` use atomic operations.  The `task_ids` array is
 /// protected by `task_count` acting as a watermark: slots `0..task_count` are
 /// written once and then only read, so concurrent reads are safe once a slot
 /// is visible (ensured by the `Release` store on `task_count`).  Concurrent
@@ -186,19 +212,18 @@ pub struct Process {
     /// Number of valid entries in `task_ids`.
     task_count: AtomicUsize,
 
-    /// Exit code value.
-    exit_code: AtomicI32,
+    /// The process that started this one, or [`NONE`].
+    parent: AtomicU64,
 
-    /// Whether [`set_exit_code`](Self::set_exit_code) has been called.
-    exit_code_set: AtomicBool,
+    /// How it ended ([`ExitStatus::to_raw`]), or [`NONE`].
+    status: AtomicU64,
 
     /// The capabilities this process holds (ADR-0005).
     capability_space: CapabilitySpace,
-    // -----------------------------------------------------------------------
-    // Stubs — populated in later phases
-    // -----------------------------------------------------------------------
-    //
-    // address_space: AddressSpaceHandle  (Phase 2.1.2)
+
+    /// Its program. `None` before it is started, after it has ended, and for
+    /// the processes that self-tests act as.
+    memory: IrqSpinLock<Option<ProgramMemory>>,
 }
 
 impl Process {
@@ -218,15 +243,34 @@ impl Process {
             state: AtomicU8::new(ProcessState::Active as u8),
             task_ids: [TaskId::new(0); MAX_TASKS_PER_PROCESS],
             task_count: AtomicUsize::new(0),
-            exit_code: AtomicI32::new(0),
-            exit_code_set: AtomicBool::new(false),
+            parent: AtomicU64::new(NONE),
+            status: AtomicU64::new(NONE),
             capability_space: CapabilitySpace::new(id)?,
+            memory: IrqSpinLock::new(None),
         })
     }
 
     /// The capabilities this process holds.
     pub fn capabilities(&self) -> &CapabilitySpace {
         &self.capability_space
+    }
+
+    /// The program and its memory.
+    pub fn memory(&self) -> &IrqSpinLock<Option<ProgramMemory>> {
+        &self.memory
+    }
+
+    /// The process that may collect how this one ended. `None` for init, and
+    /// once the parent has ended.
+    pub fn parent(&self) -> Option<ProcessId> {
+        let raw = self.parent.load(Ordering::Acquire);
+        (raw != NONE).then_some(ProcessId(raw))
+    }
+
+    /// Set or clear the parent.
+    pub fn set_parent(&self, parent: Option<ProcessId>) {
+        let raw = parent.map_or(NONE, ProcessId::as_u64);
+        self.parent.store(raw, Ordering::Release);
     }
 
     // -----------------------------------------------------------------------
@@ -301,31 +345,25 @@ impl Process {
     }
 
     // -----------------------------------------------------------------------
-    // Exit code
+    // Status
     // -----------------------------------------------------------------------
 
-    /// Store the process exit code.
+    /// Everything the process held has been freed: record how it ended.
     ///
-    /// Only accepts writes when the process is in the `Exiting` or `Zombie` state.
-    /// Returns `Ok(())` on success, or `Err(())` if the process is in the `Active` state.
-    pub fn set_exit_code(&self, code: i32) -> Result<(), ()> {
-        let state = self.state();
-        if state == ProcessState::Active {
-            return Err(());
+    /// # Errors
+    ///
+    /// [`ProcessStateError`] unless it is `Exiting`. Nothing changes.
+    pub fn finish(&self, status: ExitStatus) -> Result<(), ProcessStateError> {
+        // First, so that whoever sees a `Zombie` finds its status.
+        if self.state() == ProcessState::Exiting {
+            self.status.store(status.to_raw(), Ordering::Release);
         }
-        self.exit_code.store(code, Ordering::Release);
-        self.exit_code_set.store(true, Ordering::Release);
-        Ok(())
+        self.try_transition(ProcessState::Exiting, ProcessState::Zombie)
     }
 
-    /// Return the exit code if [`set_exit_code`](Self::set_exit_code) has been
-    /// called, or `None` if the process has not exited yet.
-    pub fn exit_code(&self) -> Option<i32> {
-        if self.exit_code_set.load(Ordering::Acquire) {
-            Some(self.exit_code.load(Ordering::Acquire))
-        } else {
-            None
-        }
+    /// How it ended, or `None` if it has not.
+    pub fn status(&self) -> Option<ExitStatus> {
+        ExitStatus::from_raw(self.status.load(Ordering::Acquire))
     }
 }
 
@@ -335,7 +373,7 @@ impl core::fmt::Debug for Process {
             .field("id", &self.id)
             .field("state", &self.state())
             .field("task_count", &self.task_count())
-            .field("exit_code", &self.exit_code())
+            .field("status", &self.status())
             .field("capabilities", &self.capability_space)
             .finish()
     }

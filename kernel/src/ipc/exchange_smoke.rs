@@ -39,7 +39,7 @@ use crate::sched::scheduler::{
 use crate::sync::IrqSpinLock;
 use crate::syscall::cap::sys_cap_remove;
 use crate::syscall::ipc::{sys_buffer_address, sys_buffer_create, sys_buffer_release};
-use crate::task::{registry, TaskId, TaskState};
+use crate::task::{registry, ProcessId, TaskId, TaskState};
 
 /// Label of the call that the ring-3 program receives and never answers.
 pub const UNANSWERED_CALL: u64 = 0x51;
@@ -356,12 +356,13 @@ fn client() -> ! {
 // The ring-3 program's peer
 // ---------------------------------------------------------------------------
 
-/// The process the echo server runs as, and its `FrameAllocator` handle.
-static ECHO: IrqSpinLock<Option<(Party, u64)>> = IrqSpinLock::new(None);
+/// The process the echo server runs as, its `FrameAllocator` handle, and the
+/// process it serves.
+static ECHO: IrqSpinLock<Option<(Party, u64, ProcessId)>> = IrqSpinLock::new(None);
 
 /// Start a task that serves an endpoint owned by `space`'s process, and
-/// return that process's handle to it. The server is a process with its own
-/// address space.
+/// return that process's handle to it, and the task. The server is a process
+/// with its own address space.
 ///
 /// It answers each call with the label plus one, the first word doubled, in
 /// the second word how many messages it has received, and in the third the
@@ -373,7 +374,7 @@ static ECHO: IrqSpinLock<Option<(Party, u64)>> = IrqSpinLock::new(None);
 /// # Panics
 ///
 /// If the endpoint, the process or the task cannot be created.
-pub fn start_echo_server(space: &CapabilitySpace) -> CapHandle {
+pub fn start_echo_server(space: &CapabilitySpace) -> (CapHandle, TaskId) {
     let handle = create_endpoint(space).expect("create the echo endpoint");
     let object = space.lookup(handle).map(|c| c.object());
     let Ok(ObjectRef::Endpoint(id)) = object else {
@@ -382,13 +383,12 @@ pub fn start_echo_server(space: &CapabilitySpace) -> CapHandle {
     ENDPOINT_IDS.lock()[0] = Some(id);
     let party = Party::new();
     let frames = party.may_allocate();
-    *ECHO.lock() = Some((party, frames));
-    start(echo);
-    handle
+    *ECHO.lock() = Some((party, frames, space.owner()));
+    (handle, start(echo))
 }
 
 fn echo() -> ! {
-    let (party, frames) = ECHO.lock().take().expect("set before the task started");
+    let (party, frames, client) = ECHO.lock().take().expect("set before the task started");
     party.enter();
     let mut received = 0;
     while let Ok(mut request) = receive_with(endpoint(0), Accept::EVERYTHING, || true) {
@@ -412,7 +412,7 @@ fn echo() -> ! {
         }
         if answered == Err(IpcError::NoCaller) {
             // A plain send tells the server to turn round and call back.
-            call_exiting_process();
+            call_exiting_process(client);
         }
     }
     exit_current()
@@ -440,10 +440,10 @@ fn answer_buffer(received: BufferRef, frames: u64) -> BufferRef {
 /// Call the ring-3 program, which receives the call, closes this endpoint,
 /// and exits without answering. Runs after `sys_exit`, so it also checks
 /// that the scheduler goes on and that the process was cleaned up.
-fn call_exiting_process() {
+fn call_exiting_process(client: ProcessId) {
     let outcome = call(endpoint(0), &message(UNANSWERED_CALL));
     assert_eq!(outcome, Err(IpcError::Closed), "nobody is left to answer");
-    assert!(registry::lookup(registry::INIT_PID).is_none());
+    assert!(registry::lookup(client).is_none());
     assert_eq!(endpoint_count(), 0, "it left one open");
     assert_eq!(buffer_count(), 0, "and a buffer");
     log::info!("[OK] 18.3) sys_exit releases an unanswered caller, its endpoints and its buffers");

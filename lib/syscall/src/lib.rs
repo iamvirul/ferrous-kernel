@@ -104,6 +104,12 @@ pub enum SyscallNumber {
     /// `sys_cap_derive_endpoint(endpoint, rights, badge) -> new handle`: a
     /// send with it shows `badge` to the receiver (ADR-0015).
     CapDeriveEndpoint = 18,
+    /// `sys_process_spawn(frames, image, image_len, gift, gift_rights) ->
+    /// handle`: start a program and pass it one capability (ADR-0003 §3).
+    ProcessSpawn = 19,
+    /// `sys_process_wait(process) -> status`: blocks until it has ended. The
+    /// result is an [`ExitStatus`] (ADR-0003 §5).
+    ProcessWait = 20,
 }
 
 /// Flag for `sys_ipc_receive` and `sys_ipc_call`: take a buffer that comes
@@ -143,6 +149,8 @@ impl TryFrom<u64> for SyscallNumber {
             16 => Ok(Self::BufferAddress),
             17 => Ok(Self::BufferRelease),
             18 => Ok(Self::CapDeriveEndpoint),
+            19 => Ok(Self::ProcessSpawn),
+            20 => Ok(Self::ProcessWait),
             _ => Err(SyscallError::NoSys),
         }
     }
@@ -158,6 +166,8 @@ impl TryFrom<u64> for SyscallNumber {
 pub enum SyscallError {
     /// `ESRCH`: no such process (or kernel object), or no caller to answer.
     NoProcess = 3,
+    /// `ENOEXEC`: not a program that can be loaded.
+    NotExecutable = 8,
     /// `EBADF`: the handle does not name a live capability the caller holds.
     BadHandle = 9,
     /// `ENOMEM`: the kernel is out of memory.
@@ -179,6 +189,21 @@ pub enum SyscallError {
 }
 
 impl SyscallError {
+    /// Every error, for decoding.
+    pub const ALL: [SyscallError; 11] = [
+        SyscallError::NoProcess,
+        SyscallError::NotExecutable,
+        SyscallError::BadHandle,
+        SyscallError::NoMemory,
+        SyscallError::Access,
+        SyscallError::Fault,
+        SyscallError::Invalid,
+        SyscallError::SystemCapsFull,
+        SyscallError::TooManyCaps,
+        SyscallError::EndpointClosed,
+        SyscallError::NoSys,
+    ];
+
     /// The positive errno value.
     pub const fn errno(self) -> u64 {
         self as u64
@@ -209,6 +234,61 @@ pub fn encode_result(result: SyscallResult) -> u64 {
             value
         }
         Err(error) => error.to_return_value(),
+    }
+}
+
+/// Decode RAX after a syscall: the inverse of [`encode_result`], for programs.
+///
+/// An errno this crate does not know, from a newer kernel, decodes to
+/// [`SyscallError::NoSys`].
+///
+/// # Errors
+///
+/// The syscall's own error.
+pub fn decode_result(raw: u64) -> SyscallResult {
+    if raw <= MAX_SUCCESS_VALUE {
+        return Ok(raw);
+    }
+    Err(SyscallError::ALL
+        .into_iter()
+        .find(|error| error.to_return_value() == raw)
+        .unwrap_or(SyscallError::NoSys))
+}
+
+// ---------------------------------------------------------------------------
+// How a process ended (ADR-0003 §4, §5)
+// ---------------------------------------------------------------------------
+
+/// How a process ended, as `sys_process_wait` reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitStatus {
+    /// It called `sys_exit` with this code.
+    Exited(i32),
+    /// It caused this CPU exception (a vector number, for example 14 for a
+    /// page fault).
+    Crashed(u8),
+}
+
+impl ExitStatus {
+    const CRASHED: u64 = 1 << 32;
+
+    /// The syscall result: the code in the low 32 bits, or bit 32 and the
+    /// exception. Always `<= MAX_SUCCESS_VALUE`.
+    pub const fn to_raw(self) -> u64 {
+        match self {
+            ExitStatus::Exited(code) => code as u32 as u64,
+            ExitStatus::Crashed(vector) => Self::CRASHED | vector as u64,
+        }
+    }
+
+    /// Inverse of [`to_raw`](Self::to_raw). `None` for anything it does not
+    /// produce.
+    pub const fn from_raw(raw: u64) -> Option<Self> {
+        match raw >> 32 {
+            0 => Some(ExitStatus::Exited(raw as u32 as i32)),
+            1 if raw as u32 <= u8::MAX as u32 => Some(ExitStatus::Crashed(raw as u8)),
+            _ => None,
+        }
     }
 }
 
@@ -255,6 +335,9 @@ const fn first_handle(slot: u16) -> u64 {
 
 /// Every process: the capability to itself.
 pub const SELF_HANDLE: u64 = first_handle(1);
+/// Every program that was started with a gift: the capability its parent
+/// chose for it, usually an endpoint to the parent (ADR-0003 §3).
+pub const BOOTSTRAP_HANDLE: u64 = first_handle(2);
 /// Init only: authority to allocate physical frames.
 pub const INIT_FRAMES_HANDLE: u64 = first_handle(2);
 /// Init only: authority to create endpoints.
@@ -465,6 +548,8 @@ mod tests {
             SyscallNumber::try_from(18),
             Ok(SyscallNumber::CapDeriveEndpoint)
         );
+        assert_eq!(SyscallNumber::try_from(19), Ok(SyscallNumber::ProcessSpawn));
+        assert_eq!(SyscallNumber::try_from(20), Ok(SyscallNumber::ProcessWait));
     }
 
     #[test]
@@ -488,6 +573,8 @@ mod tests {
             SyscallNumber::BufferAddress,
             SyscallNumber::BufferRelease,
             SyscallNumber::CapDeriveEndpoint,
+            SyscallNumber::ProcessSpawn,
+            SyscallNumber::ProcessWait,
         ] {
             assert_eq!(SyscallNumber::try_from(nr.as_u64()), Ok(nr));
         }
@@ -500,7 +587,7 @@ mod tests {
 
     #[test]
     fn unknown_numbers_return_enosys() {
-        for raw in [19, 0xFFFF, u64::MAX] {
+        for raw in [21, 0xFFFF, u64::MAX] {
             assert_eq!(SyscallNumber::try_from(raw), Err(SyscallError::NoSys));
         }
     }
@@ -567,6 +654,56 @@ mod tests {
             encode_result(Err(SyscallError::NoSys)),
             SyscallError::NoSys.to_return_value()
         );
+    }
+
+    #[test]
+    fn programs_decode_what_the_kernel_encodes() {
+        for value in [0, 1, u64::from(u32::MAX), MAX_SUCCESS_VALUE] {
+            assert_eq!(decode_result(encode_result(Ok(value))), Ok(value));
+        }
+        for error in SyscallError::ALL {
+            // Without a wildcard, a new error does not compile until it is
+            // listed here, next to the reminder to add it to `ALL`.
+            match error {
+                SyscallError::NoProcess
+                | SyscallError::NotExecutable
+                | SyscallError::BadHandle
+                | SyscallError::NoMemory
+                | SyscallError::Access
+                | SyscallError::Fault
+                | SyscallError::Invalid
+                | SyscallError::SystemCapsFull
+                | SyscallError::TooManyCaps
+                | SyscallError::EndpointClosed
+                | SyscallError::NoSys => {}
+            }
+            assert_eq!(decode_result(encode_result(Err(error))), Err(error));
+        }
+        let unknown = 0_u64.wrapping_sub(4000);
+        assert_eq!(decode_result(unknown), Err(SyscallError::NoSys));
+    }
+
+    #[test]
+    fn exit_status_round_trips() {
+        for status in [
+            ExitStatus::Exited(0),
+            ExitStatus::Exited(1),
+            ExitStatus::Exited(-1),
+            ExitStatus::Exited(i32::MIN),
+            ExitStatus::Crashed(0),
+            ExitStatus::Crashed(14),
+            ExitStatus::Crashed(255),
+        ] {
+            assert!(status.to_raw() <= MAX_SUCCESS_VALUE);
+            assert_eq!(ExitStatus::from_raw(status.to_raw()), Some(status));
+        }
+        assert_ne!(
+            ExitStatus::Exited(14).to_raw(),
+            ExitStatus::Crashed(14).to_raw()
+        );
+        for raw in [1 << 32 | 256, 2 << 32, u64::MAX] {
+            assert_eq!(ExitStatus::from_raw(raw), None);
+        }
     }
 
     // The guard is a `debug_assert!`, so it only exists with debug assertions

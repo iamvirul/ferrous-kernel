@@ -113,7 +113,8 @@ Holding one today permits nothing.
   need a considered design, not a default.
 - **It is a root node,** so no other process can revoke it. A parent does not get authority
   over a child by creating it. If the spawn syscall (2.5) decides a parent should hold a
-  capability to its child, that will be an explicit second grant.
+  capability to its child, that will be an explicit second grant. *It does:
+  [ADR-0003](ADR-0003-process-model.md) §3.*
 - **It is not needed to exit.** #78 warns that a process without its self capability might
   be unable to exit. `sys_exit` and `sys_yield` therefore stay ungated: they affect only
   their caller, so they are not authority over anything else. A process that removes its

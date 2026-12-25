@@ -1,0 +1,18 @@
+[package]
+name = "ferrous-userspace"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "What a Ferrous program needs: entry point, panic handler, system calls"
+
+[dependencies]
+ferrous-cap = { path = "../cap" }
+ferrous-ipc = { path = "../ipc" }
+ferrous-syscall = { path = "../syscall" }
+
+[lints.rust]
+# One unsafe block: the `syscall` instruction.
+unsafe_code = "warn"
+warnings = "warn"

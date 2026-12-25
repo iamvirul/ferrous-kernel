@@ -28,7 +28,7 @@
 //!     .expect("out of physical memory");
 //!
 //! let region = VirtualRegion {
-//!     base: VirtualAddress::try_new(0x1000_0000).unwrap(),
+//!     base: VirtualAddress::try_new(0x1000_0000_0000).unwrap(),
 //!     size: 4096,
 //!     kind: RegionKind::Data,
 //! };
@@ -73,6 +73,14 @@ const PAGE_SIZE: usize = 4096;
 /// (`0xFFFF_8000_0000_0000`, PML4 index 256).
 const KERNEL_PML4_START: usize = 256;
 
+/// PML4 index of the kernel's identity map. Kernel code, stacks, page tables
+/// and the heap are used through it, so every address space shares it.
+const IDENTITY_PML4_INDEX: usize = 0;
+
+/// End of the addresses that entry covers. A region below would change page
+/// tables that every process shares (ADR-0003 §2).
+const IDENTITY_MAP_END: u64 = 1 << 39;
+
 // ---------------------------------------------------------------------------
 // RegionKind
 // ---------------------------------------------------------------------------
@@ -82,7 +90,8 @@ const KERNEL_PML4_START: usize = 256;
 /// Each kind determines the page-table flags used when mapping pages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RegionKind {
-    /// Executable code — read-only in current phase (no NX support yet).
+    /// Executable code, and data that is only read — not writable. (Without NX
+    /// support, everything readable is executable.)
     Code,
     /// Read-write data (global variables, BSS, mmapped files).
     Data,
@@ -155,8 +164,8 @@ pub enum RegionMapError {
     NotUserSpace,
     /// The region base or size is not 4 KiB-aligned.
     Misaligned,
-    /// The region touches the window reserved for message buffers
-    /// (ADR-0014 §3).
+    /// The region touches the kernel's identity map (ADR-0003 §2) or the
+    /// window reserved for message buffers (ADR-0014 §3).
     Reserved,
     /// The region overlaps an existing region in this address space.
     Overlap,
@@ -300,7 +309,7 @@ struct UnmapResult {
     /// The leaf page frame, if any was present.
     page: Option<u64>,
     /// Intermediate page-table frames that became empty and were detached.
-    /// Ordered PT → PD → PDPT; `None` slots are unused.
+    /// `None` slots are unused.
     tables: [Option<u64>; 3],
 }
 
@@ -363,27 +372,50 @@ unsafe fn unmap_4k_from(pml4_phys: u64, virt: VirtualAddress) -> UnmapResult {
     r.page = Some((*pte).phys_addr());
     *pte = PageTableEntry::EMPTY;
 
-    // Prune empty intermediate tables bottom-up.  Using raw-pointer reads after
-    // each EMPTY store avoids aliasing with live &mut references.
-    if (*pt).iter().all(|e| !e.is_present()) {
-        *pde = PageTableEntry::EMPTY;
-        r.tables[0] = Some(pt_phys);
-
-        if (*pd).iter().all(|e| !e.is_present()) {
-            *pdpte = PageTableEntry::EMPTY;
-            r.tables[1] = Some(pd_phys);
-
-            if (*pdpt).iter().all(|e| !e.is_present()) {
-                *pml4e = PageTableEntry::EMPTY;
-                r.tables[2] = Some(pdpt_phys);
-            }
-        }
-    }
+    r.tables = detach_empty_tables(pml4_phys, virt);
 
     // Before the caller frees anything: the CPU may still have the old
     // translation, or cached the tables it went through.
     flush_if_active(pml4_phys, virt);
     r
+}
+
+/// Detach the page tables on the way to `virt` that hold nothing, from the
+/// lowest up, and return their frames for the caller to free. None of them if
+/// a page is mapped at `virt`.
+///
+/// # Safety
+///
+/// Identity mapping (VA == PA) must hold. CPL 0.
+unsafe fn detach_empty_tables(pml4_phys: u64, virt: VirtualAddress) -> [Option<u64>; 3] {
+    // The entries that lead to a PDPT, a PD and a PT, as far as they exist.
+    // Raw pointers, because an entry and the table it is in are both used.
+    let mut entries = [None; 3];
+    let mut table = pml4_phys;
+    let indices = [virt.pml4_index(), virt.pdpt_index(), virt.pd_index()];
+    for (slot, index) in entries.iter_mut().zip(indices) {
+        let entry: *mut PageTableEntry = (*(table as *mut PageTable)).entry_mut(index);
+        if !(*entry).is_present() || (*entry).is_huge() {
+            break;
+        }
+        table = (*entry).phys_addr();
+        *slot = Some(entry);
+    }
+
+    let mut detached = [None; 3];
+    for (slot, entry) in detached.iter_mut().zip(entries).rev() {
+        let Some(entry) = entry else { continue };
+        let table = (*entry).phys_addr();
+        if (*(table as *const PageTable))
+            .iter()
+            .any(|e| e.is_present())
+        {
+            break;
+        }
+        *entry = PageTableEntry::EMPTY;
+        *slot = Some(table);
+    }
+    detached
 }
 
 /// Translate a virtual address in the page tables rooted at `pml4_phys`.
@@ -666,9 +698,9 @@ pub struct AddressSpace {
 impl AddressSpace {
     /// Create a new, empty address space.
     ///
-    /// Allocates a fresh PML4 frame, zeroes it, then copies PML4 entries
-    /// 256–511 from the currently-active page tables so that the new address
-    /// space shares the kernel higher-half mapping.
+    /// Allocates a fresh PML4 frame, zeroes it, then copies the kernel's
+    /// entries from the currently-active page tables: 256–511 for the higher
+    /// half, and 0 for the identity map. Both are inaccessible to users.
     ///
     /// # Safety
     ///
@@ -687,6 +719,7 @@ impl AddressSpace {
         for i in KERNEL_PML4_START..512 {
             *pml4.entry_mut(i) = *boot_pml4.entry(i);
         }
+        *pml4.entry_mut(IDENTITY_PML4_INDEX) = *boot_pml4.entry(IDENTITY_PML4_INDEX);
 
         Ok(Self {
             pml4_frame,
@@ -729,14 +762,16 @@ impl AddressSpace {
 
     /// Map a [`VirtualRegion`] into this address space.
     ///
-    /// For each 4 KiB page in the region, one physical frame is allocated
-    /// and mapped with the flags dictated by [`RegionKind::page_flags`].
+    /// For each 4 KiB page in the region, one physical frame is allocated,
+    /// cleared and mapped with the flags dictated by
+    /// [`RegionKind::page_flags`].
     ///
     /// # Errors
     ///
     /// - [`RegionMapError::NotUserSpace`] — region is outside user-space.
     /// - [`RegionMapError::Misaligned`] — base or size not 4 KiB-aligned.
-    /// - [`RegionMapError::Reserved`] — region touches the buffer window.
+    /// - [`RegionMapError::Reserved`] — region touches the kernel's identity
+    ///   map or the buffer window.
     /// - [`RegionMapError::Overlap`] — region overlaps an existing region.
     /// - [`RegionMapError::RegionListFull`] — `MAX_REGIONS_PER_SPACE` reached.
     /// - [`RegionMapError::PageTableAlloc`] — physical memory exhausted.
@@ -764,7 +799,7 @@ impl AddressSpace {
             return Err(RegionMapError::Misaligned);
         }
 
-        if is_buffer_window(base, base + region.size as u64) {
+        if base < IDENTITY_MAP_END || is_buffer_window(base, base + region.size as u64) {
             return Err(RegionMapError::Reserved);
         }
 
@@ -807,6 +842,12 @@ impl AddressSpace {
                 }
             };
 
+            // The allocator does not clear frames, and this one may hold
+            // another process's data.
+            // SAFETY: a frame just allocated is a whole page that nothing
+            // else uses, identity-mapped like all frames.
+            core::ptr::write_bytes(phys_frame.start_address() as *mut u8, 0, PAGE_SIZE);
+
             if let Err(e) = map_4k_into(
                 pml4_phys,
                 virt,
@@ -814,8 +855,14 @@ impl AddressSpace {
                 entry_flags,
                 &mut alloc,
             ) {
-                // Rollback current frame and all previous pages.
+                // Rollback current frame, the page tables that were made for
+                // it before memory ran out, and all previous pages.
                 frame_allocator::deallocate(phys_frame);
+                free_unmap_result(UnmapResult {
+                    page: None,
+                    tables: detach_empty_tables(pml4_phys, virt),
+                });
+                flush_if_active(pml4_phys, virt);
                 for j in 0..i {
                     let rollback_va = base + (j * PAGE_SIZE) as u64;
                     let rollback_virt = VirtualAddress::try_new(rollback_va).unwrap();
@@ -951,9 +998,11 @@ impl core::fmt::Debug for AddressSpace {
 /// 2. `AddressSpace::new` allocates and shares the kernel higher-half.
 /// 3. `map_region` maps pages and they translate correctly.
 /// 4. `unmap_region` removes mappings and frees frames.
-/// 5. Misaligned and out-of-user-space regions are rejected.
+/// 5. Misaligned regions, and those outside a program's part of the address
+///    space, are rejected.
 /// 6. `destroy` tears down all mappings cleanly.
 pub unsafe fn smoke_test() {
+    const TEST_VA: u64 = 0x1000_0010_0000;
     log::info!("Address space smoke test (Phase 2.1.2)");
 
     // 15.1 — VirtualRegion overlap detection
@@ -986,7 +1035,7 @@ pub unsafe fn smoke_test() {
 
     // 15.3 — map_region and translate
     let data_region = VirtualRegion {
-        base: VirtualAddress::try_new(0x10_0000).unwrap(),
+        base: VirtualAddress::try_new(TEST_VA).unwrap(),
         size: PAGE_SIZE * 3,
         kind: RegionKind::Data,
     };
@@ -995,7 +1044,7 @@ pub unsafe fn smoke_test() {
 
     // Each page must translate to some physical address.
     for i in 0..3usize {
-        let va = VirtualAddress::try_new(0x10_0000 + (i * PAGE_SIZE) as u64).unwrap();
+        let va = VirtualAddress::try_new(TEST_VA + (i * PAGE_SIZE) as u64).unwrap();
         let pa = aspace
             .translate(va)
             .expect("translation must succeed after map");
@@ -1010,17 +1059,37 @@ pub unsafe fn smoke_test() {
 
     // 15.4 — unmap_region frees pages
     aspace
-        .unmap_region(VirtualAddress::try_new(0x10_0000).unwrap())
+        .unmap_region(VirtualAddress::try_new(TEST_VA).unwrap())
         .expect("unmap_region failed");
     assert_eq!(aspace.region_count(), 0);
-    let gone = aspace.translate(VirtualAddress::try_new(0x10_0000).unwrap());
+    let gone = aspace.translate(VirtualAddress::try_new(TEST_VA).unwrap());
     assert!(gone.is_none(), "translation after unmap must return None");
+
+    // The frames just freed are the next to be handed out, so a page that was
+    // written must come back cleared.
+    let dirty_page = |space: &mut AddressSpace| {
+        space.map_region(data_region).expect("map again");
+        let pa = space.translate(VirtualAddress::try_new(TEST_VA).unwrap());
+        pa.expect("mapped") as *mut u64
+    };
+    let first = dirty_page(&mut aspace);
+    // SAFETY (all accesses): a page of this test, identity-mapped.
+    first.write_volatile(u64::MAX);
+    aspace
+        .unmap_region(VirtualAddress::try_new(TEST_VA).unwrap())
+        .expect("unmap_region failed");
+    let second = dirty_page(&mut aspace);
+    assert_eq!(second, first, "the check needs the same frame");
+    assert_eq!(second.read_volatile(), 0, "a page must not show old data");
+    aspace
+        .unmap_region(VirtualAddress::try_new(TEST_VA).unwrap())
+        .expect("unmap_region failed");
     log::info!("[OK] 15.4) unmap_region: mapping removed");
 
     // 15.5 — invalid region rejected
     // Misaligned size.
     let bad_align = VirtualRegion {
-        base: VirtualAddress::try_new(0x20_0000).unwrap(),
+        base: VirtualAddress::try_new(TEST_VA).unwrap(),
         size: 100,
         kind: RegionKind::Data,
     };
@@ -1038,6 +1107,15 @@ pub unsafe fn smoke_test() {
         aspace.map_region(bad_range).is_err(),
         "kernel-range address must be rejected"
     );
+    // The kernel's identity map, up to its last page.
+    for base in [0, 0x40_0000, IDENTITY_MAP_END - PAGE_SIZE as u64] {
+        let shared = VirtualRegion {
+            base: VirtualAddress::try_new(base).unwrap(),
+            size: PAGE_SIZE,
+            kind: RegionKind::Data,
+        };
+        assert_eq!(aspace.map_region(shared), Err(RegionMapError::Reserved));
+    }
     log::info!("[OK] 15.5) invalid regions rejected");
 
     // 15.6 — destroy

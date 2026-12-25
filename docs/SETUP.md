@@ -68,7 +68,7 @@ rustup toolchain install nightly-2026-06-29
 # Set the pinned nightly as default (recommended for kernel development)
 rustup default nightly-2026-06-29
 
-# Add rust-src component (needed for some tools)
+# Add rust-src component (the programs in userspace/ build `core` from source)
 rustup component add rust-src --toolchain nightly-2026-06-29
 
 # Verify installation

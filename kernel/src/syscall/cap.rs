@@ -50,7 +50,7 @@ pub(super) fn handle_arg(raw: u64) -> Result<CapHandle, SyscallError> {
 
 /// Reject upper-half bits (`EINVAL`) and reserved rights bits (`EINVAL`);
 /// never mask them.
-fn rights_arg(raw: u64) -> Result<Rights, SyscallError> {
+pub(super) fn rights_arg(raw: u64) -> Result<Rights, SyscallError> {
     Rights::from_bits(decode_rights_arg(raw)?).map_err(errno)
 }
 

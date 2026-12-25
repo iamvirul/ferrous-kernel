@@ -18,7 +18,11 @@ members = [
     "lib/sched",
     "lib/cap",
     "lib/ipc",
+    "lib/elf",
+    "lib/userspace",
 ]
+# Built for another target, by the kernel's build script (ADR-0003 §7).
+exclude = ["userspace"]
 resolver = "2"
 
 [workspace.package]

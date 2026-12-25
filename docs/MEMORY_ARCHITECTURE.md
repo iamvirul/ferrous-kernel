@@ -348,21 +348,19 @@ unsafe fn init_heap() {
 }
 ```
 
-**Canonical Phase 2 type** (`kernel/src/memory/heap.rs`):
+**Implementation** (`kernel/src/memory/heap.rs`):
 ```rust
-pub struct KernelHeapAllocator {
-    inner: LockedHeap,
-}
+static HEAP: IrqSpinLock<Heap>;             // linked_list_allocator::Heap
+pub struct KernelHeap;                      // the binary's #[global_allocator]
 
-impl KernelHeapAllocator {
-    pub const fn empty() -> Self;
-    pub unsafe fn init(&self, heap_start: *mut u8, heap_size: usize);
-    pub fn free_bytes(&self) -> usize;
-    pub fn total_bytes(&self) -> usize;
-}
-
-unsafe impl GlobalAlloc for KernelHeapAllocator { /* alloc + dealloc via LockedHeap */ }
+pub unsafe fn init(start: *mut u8, size: usize);
+pub fn free_bytes() -> usize;
+pub fn total_bytes() -> usize;
+pub fn has_room(layout: Layout) -> bool;    // for allocations that must not panic
 ```
+
+The lock masks interrupts. System calls allocate since Phase 2.5.2, and with a plain spinlock one could
+wait forever for a task that the timer had interrupted while it was allocating.
 
 **Phase 1 smoke test** (Step 9, `kernel_main`):
 - `Vec<u64>`: 8 pushes, index and length verified
@@ -643,7 +641,7 @@ pub enum MemoryError {
 | Physical frame allocator (bitmap) | Complete (PR #87) | `BitmapFrameAllocator<262144>` in `ferrous-boot-info`; 2 MiB BSS bitmap; 52,311 free frames on QEMU |
 | Basic page table management (2 MiB huge pages) | Complete (PR #88) | `VirtualAddress`, `PhysicalAddress`, `PageTableEntry`, `PageTable`, `KernelPageTable`; identity + higher-half alias confirmed on QEMU |
 | Fine-grained 4 KiB page mapping | Complete (PR #89) | `ActivePageTable` with `map_4k`/`unmap_4k`/`translate`; `FrameAllocate` trait; `split_huge_pd`; `invlpg` + `flush_tlb_all`; guard page activated in boot Step 8 |
-| Kernel heap allocator (linked list) | Complete (PR #100) | 4 MiB BSS-backed `LockedHeap`; `#[global_allocator]` in boot binary; `KernelHeapAllocator` in `kernel::memory::heap` for Phase 2; `Vec`/`Box`/`String` confirmed in Step 9 smoke test |
+| Kernel heap allocator (linked list) | Complete (PR #100) | 4 MiB BSS-backed; `KernelHeap` in `kernel::memory::heap`, behind an `IrqSpinLock`, is the `#[global_allocator]` of the boot binary; `Vec`/`Box`/`String` confirmed in Step 9 smoke test |
 | Higher-half kernel binary (Phase 2) | Pending | Full ELF relocation to `0xFFFF_8000_0000_0000`; remove identity map |
 
 **Success Criteria**:

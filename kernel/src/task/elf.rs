@@ -1,391 +1,142 @@
-//! Minimal ELF64 loader (Phase 2.1.3).
+//! Loading a program into an address space (Phase 2.1.3, ADR-0003 §3).
 //!
-//! Parses statically linked ELF executables and maps their PT_LOAD segments
-//! into a given [`AddressSpace`].
+//! `ferrous-elf` decides whether an image is acceptable and what goes where.
+//! This module only maps and copies what it says.
 
-use crate::memory::address_space::{AddressSpace, RegionKind, VirtualRegion};
+use ferrous_elf::{AddressRange, ElfError, Limits, Segment, PAGE_SIZE};
+
+use crate::memory::address_space::{AddressSpace, RegionKind, RegionMapError, VirtualRegion};
 use crate::memory::paging::VirtualAddress;
-use alloc::vec::Vec;
 
-/// Errors that can occur during ELF parsing and loading.
+/// Where programs are linked, and what they may take (ADR-0003 §2, §3).
+const LIMITS: Limits = Limits {
+    addresses: AddressRange {
+        start: 0x1000_0000_0000,
+        end: 0x1FFF_0000_0000,
+    },
+    memory: 4 * 1024 * 1024,
+};
+
+/// Why a program could not be loaded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ParseError {
-    /// The binary is too small to contain the required headers.
-    TooSmall,
-    /// Invalid ELF magic bytes.
-    InvalidMagic,
-    /// Binary is not a 64-bit ELF.
-    Not64Bit,
-    /// Binary is not little-endian.
-    NotLittleEndian,
-    /// Unsupported ELF version.
-    InvalidVersion,
-    /// Binary is not an executable (`ET_EXEC`). Dynamic binaries are rejected.
-    NotExecutable,
-    /// Binary is not built for x86_64.
-    InvalidMachine,
-    /// Program header table is malformed or out of bounds.
-    InvalidProgramHeaders,
-    /// A program segment is malformed or out of bounds.
-    InvalidSegment,
-    /// Failed to map a segment into the address space.
-    MapError,
-    /// The entry point is invalid or does not fall within an executable segment.
-    InvalidEntryPoint,
+pub enum LoadError {
+    /// The image is not acceptable.
+    Image(ElfError),
+    /// Its memory could not be mapped.
+    Map(RegionMapError),
 }
 
-/// Raw ELF structures and constants.
-pub mod raw {
-    use super::ParseError;
-    use core::mem::size_of;
-
-    pub const ELFMAG: [u8; 4] = [0x7f, b'E', b'L', b'F'];
-    pub const ELFCLASS64: u8 = 2;
-    pub const ELFDATA2LSB: u8 = 1;
-    pub const EV_CURRENT: u8 = 1;
-
-    pub const ET_EXEC: u16 = 2;
-    pub const EM_X86_64: u16 = 62;
-
-    pub const PT_LOAD: u32 = 1;
-
-    pub const PF_X: u32 = 1;
-    pub const PF_W: u32 = 2;
-    pub const PF_R: u32 = 4;
-
-    #[repr(C)]
-    #[derive(Debug, Clone, Copy)]
-    pub struct Elf64_Ehdr {
-        pub e_ident: [u8; 16],
-        pub e_type: u16,
-        pub e_machine: u16,
-        pub e_version: u32,
-        pub e_entry: u64,
-        pub e_phoff: u64,
-        pub e_shoff: u64,
-        pub e_flags: u32,
-        pub e_ehsize: u16,
-        pub e_phentsize: u16,
-        pub e_phnum: u16,
-        pub e_shentsize: u16,
-        pub e_shnum: u16,
-        pub e_shstrndx: u16,
-    }
-
-    #[repr(C)]
-    #[derive(Debug, Clone, Copy)]
-    pub struct Elf64_Phdr {
-        pub p_type: u32,
-        pub p_flags: u32,
-        pub p_offset: u64,
-        pub p_vaddr: u64,
-        pub p_paddr: u64,
-        pub p_filesz: u64,
-        pub p_memsz: u64,
-        pub p_align: u64,
-    }
-
-    /// Read a `repr(C)` structure from a byte slice at a given offset.
-    ///
-    /// # Safety
-    /// This function uses `ptr::read_unaligned` to safely read the struct without
-    /// requiring the byte slice to be correctly aligned. It ensures the slice is
-    /// large enough to hold the struct.
-    pub fn read_struct<T: Copy>(data: &[u8], offset: usize) -> Result<T, ParseError> {
-        if offset.saturating_add(size_of::<T>()) > data.len() {
-            return Err(ParseError::TooSmall);
-        }
-        // SAFETY: We checked the bounds above. `ptr::read_unaligned` handles
-        // unaligned reads safely.
-        unsafe {
-            let ptr = data.as_ptr().add(offset) as *const T;
-            Ok(core::ptr::read_unaligned(ptr))
-        }
-    }
-}
-
-/// Load an ELF64 executable into the given address space.
+/// Load the program in `image` into `space`. Returns its entry point.
 ///
-/// Returns the virtual address of the entry point upon success.
+/// # Errors
+///
+/// [`LoadError`]. `space` may then hold a part of the program, so it is only
+/// good for being destroyed.
 ///
 /// # Safety
 ///
-/// Callers must guarantee the following preconditions:
-/// - Paging is initialized and active
-/// - An identity mapping exists for the kernel (higher-half is mapped)
-/// - Execution is in a single-threaded context (no other threads can run)
-/// - Interrupts are disabled
-///
-/// These preconditions are required by [`load_elf`], [`AddressSpace::map_region`],
-/// and [`AddressSpace::switch_to`].
-pub unsafe fn load_elf(
-    elf_data: &[u8],
-    aspace: &mut AddressSpace,
-) -> Result<VirtualAddress, ParseError> {
-    use raw::*;
-
-    let ehdr: Elf64_Ehdr = read_struct(elf_data, 0)?;
-
-    if ehdr.e_ident[0..4] != ELFMAG {
-        return Err(ParseError::InvalidMagic);
-    }
-    if ehdr.e_ident[4] != ELFCLASS64 {
-        return Err(ParseError::Not64Bit);
-    }
-    if ehdr.e_ident[5] != ELFDATA2LSB {
-        return Err(ParseError::NotLittleEndian);
-    }
-    if ehdr.e_ident[6] != EV_CURRENT {
-        return Err(ParseError::InvalidVersion);
-    }
-    if ehdr.e_type != ET_EXEC {
-        return Err(ParseError::NotExecutable);
-    }
-    if ehdr.e_machine != EM_X86_64 {
-        return Err(ParseError::InvalidMachine);
-    }
-
-    let phoff = ehdr.e_phoff as usize;
-    let phnum = ehdr.e_phnum as usize;
-    let phentsize = ehdr.e_phentsize as usize;
-
-    if phentsize < core::mem::size_of::<Elf64_Phdr>() {
-        return Err(ParseError::InvalidProgramHeaders);
-    }
-
-    let mut entry_point_valid = false;
-    let entry_va = ehdr.e_entry;
-    let mut mapped_regions: Vec<VirtualAddress> = Vec::new();
-
-    for i in 0..phnum {
-        let offset = phoff.saturating_add(i.saturating_mul(phentsize));
-        let phdr: Elf64_Phdr = read_struct(elf_data, offset).map_err(|_| {
-            // Unmap all successfully mapped regions before returning error
-            unsafe {
-                for &region_base in &mapped_regions {
-                    let _ = aspace.unmap_region(region_base);
-                }
-            }
-            ParseError::InvalidProgramHeaders
-        })?;
-
-        if phdr.p_type == PT_LOAD {
-            if phdr.p_memsz == 0 {
-                continue;
-            }
-
-            if phdr.p_filesz > phdr.p_memsz {
-                // Unmap all successfully mapped regions before returning error
-                unsafe {
-                    for &region_base in &mapped_regions {
-                        let _ = aspace.unmap_region(region_base);
-                    }
-                }
-                return Err(ParseError::InvalidSegment);
-            }
-
-            let kind = if (phdr.p_flags & PF_X) != 0 {
-                RegionKind::Code
-            } else if (phdr.p_flags & PF_W) != 0 {
+/// As [`AddressSpace::map_region`].
+pub unsafe fn load(image: &[u8], space: &mut AddressSpace) -> Result<u64, LoadError> {
+    let program = ferrous_elf::parse(image, LIMITS).map_err(LoadError::Image)?;
+    for segment in program.segments() {
+        let region = VirtualRegion {
+            base: address(segment.first_page),
+            size: (segment.pages * PAGE_SIZE) as usize, // <= LIMITS.memory
+            kind: if segment.writable {
                 RegionKind::Data
             } else {
-                // Read-only data (PF_R only)
-                RegionKind::Data
-            };
-
-            let base = phdr.p_vaddr & !0xFFF;
-            let end = (phdr.p_vaddr.saturating_add(phdr.p_memsz) + 0xFFF) & !0xFFF;
-            let size = (end - base) as usize;
-
-            let va = VirtualAddress::try_new(base).ok_or_else(|| {
-                // Unmap all successfully mapped regions before returning error
-                unsafe {
-                    for &region_base in &mapped_regions {
-                        let _ = aspace.unmap_region(region_base);
-                    }
-                }
-                ParseError::MapError
-            })?;
-            let region = VirtualRegion {
-                base: va,
-                size,
-                kind,
-            };
-
-            // SAFETY: aspace is exclusively borrowed. We are in single-threaded context.
-            unsafe {
-                aspace.map_region(region).map_err(|_| {
-                    // Unmap all successfully mapped regions before returning error
-                    for &region_base in &mapped_regions {
-                        let _ = aspace.unmap_region(region_base);
-                    }
-                    ParseError::MapError
-                })?;
-            }
-
-            // Track successfully mapped region for potential cleanup
-            mapped_regions.push(va);
-
-            // SAFETY: We do not switch to the new address space to copy data.
-            // Instead, we translate each virtual address to its physical frame
-            // and write via the kernel's higher-half identity alias. This avoids
-            // CR3 switches, which would fault if executed from the bootloader's
-            // lower-half identity mapping.
-            unsafe {
-                // Zero out the entire mapped region first (to cover BSS)
-                for page_idx in 0..(size / 4096) {
-                    let page_va = base + (page_idx * 4096) as u64;
-                    let va = VirtualAddress::try_new(page_va).unwrap();
-                    let pa = aspace.translate(va).expect("page should be mapped");
-                    let page_ptr = (pa + 0xFFFF_8000_0000_0000) as *mut u8;
-                    core::ptr::write_bytes(page_ptr, 0, 4096);
-                }
-
-                // Copy filesz bytes from elf_data
-                let file_start = phdr.p_offset as usize;
-                let file_end = file_start.saturating_add(phdr.p_filesz as usize);
-
-                if file_end > elf_data.len() {
-                    // Unmap all successfully mapped regions before returning error
-                    for &region_base in &mapped_regions {
-                        let _ = aspace.unmap_region(region_base);
-                    }
-                    return Err(ParseError::InvalidSegment);
-                }
-
-                let src = elf_data[file_start..file_end].as_ptr();
-                let mut copied = 0;
-                while copied < phdr.p_filesz as usize {
-                    let va_byte = phdr.p_vaddr + copied as u64;
-                    let va = VirtualAddress::try_new(va_byte).unwrap();
-                    let pa = aspace.translate(va).expect("page should be mapped");
-                    let ptr = (pa + 0xFFFF_8000_0000_0000) as *mut u8;
-
-                    let page_offset = (va_byte & 0xFFF) as usize;
-                    let chunk_size =
-                        core::cmp::min(4096 - page_offset, (phdr.p_filesz as usize) - copied);
-
-                    core::ptr::copy_nonoverlapping(src.add(copied), ptr, chunk_size);
-                    copied += chunk_size;
-                }
-            }
-
-            // Check if entry point is within this segment
-            if (phdr.p_flags & PF_X) != 0 {
-                if entry_va >= phdr.p_vaddr && entry_va < phdr.p_vaddr + phdr.p_memsz {
-                    entry_point_valid = true;
-                }
-            }
-        }
+                RegionKind::Code
+            },
+        };
+        // SAFETY: the caller's contract. The pages arrive cleared, which is
+        // what the part of a segment beyond the file has to be.
+        unsafe { space.map_region(region) }.map_err(LoadError::Map)?;
+        // SAFETY: the segment was just mapped.
+        unsafe { copy_segment(image, segment, space) };
     }
-
-    if !entry_point_valid {
-        // Unmap all successfully mapped regions before returning error
-        unsafe {
-            for &region_base in &mapped_regions {
-                let _ = aspace.unmap_region(region_base);
-            }
-        }
-        return Err(ParseError::InvalidEntryPoint);
-    }
-
-    VirtualAddress::try_new(entry_va).ok_or_else(|| {
-        // Unmap all successfully mapped regions before returning error
-        unsafe {
-            for &region_base in &mapped_regions {
-                let _ = aspace.unmap_region(region_base);
-            }
-        }
-        ParseError::InvalidEntryPoint
-    })
+    Ok(program.entry())
 }
 
+/// Copy a segment's bytes from the file, through the identity map: `space` is
+/// not the active one, and the segment may not be writable in it.
+///
+/// # Safety
+///
+/// Every page of `segment` must be mapped in `space` to a frame that nothing
+/// else uses.
+unsafe fn copy_segment(image: &[u8], segment: &Segment, space: &AddressSpace) {
+    let mut at = segment.address;
+    let mut rest = &image[segment.file.clone()];
+    while !rest.is_empty() {
+        let in_page = (PAGE_SIZE - at % PAGE_SIZE) as usize;
+        let (chunk, tail) = rest.split_at(in_page.min(rest.len()));
+        let frame = space.translate(address(at)).expect("just mapped");
+        // SAFETY: `translate` returns where `at` is in its frame, the chunk
+        // ends within that page, and frames are identity-mapped.
+        unsafe { core::ptr::copy_nonoverlapping(chunk.as_ptr(), frame as *mut u8, chunk.len()) };
+        at += chunk.len() as u64;
+        rest = tail;
+    }
+}
+
+fn address(at: u64) -> VirtualAddress {
+    VirtualAddress::try_new(at).expect("LIMITS lie in the user half")
+}
+
+/// Load a small program and check what is in memory. What makes an image
+/// acceptable is covered by the host tests of `ferrous-elf`.
+///
+/// # Panics
+///
+/// On any failed check.
+///
+/// # Safety
+///
+/// As [`load`].
 pub unsafe fn smoke_test() {
     log::info!("ELF loader smoke test (Phase 2.1.3)");
-
-    #[repr(C, packed)]
-    struct DummyElf {
-        ehdr: raw::Elf64_Ehdr,
-        phdr: raw::Elf64_Phdr,
-        data: [u8; 8],
+    const CODE: u64 = 0x1000_0000_0FFC; // four bytes before a page boundary
+    let mut image = [0_u8; 128];
+    image[..8].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1, 0]);
+    for (at, bytes) in [
+        (16, &2_u16.to_le_bytes()[..]), // ET_EXEC
+        (18, &62_u16.to_le_bytes()),    // x86-64
+        (24, &CODE.to_le_bytes()),
+        (32, &64_u64.to_le_bytes()), // program headers
+        (54, &56_u16.to_le_bytes()),
+        (56, &1_u16.to_le_bytes()),
+        (64, &1_u32.to_le_bytes()), // PT_LOAD
+        (68, &5_u32.to_le_bytes()), // read, execute
+        (72, &120_u64.to_le_bytes()),
+        (80, &CODE.to_le_bytes()),
+        (96, &8_u64.to_le_bytes()),
+        (104, &16_u64.to_le_bytes()),
+        (120, &[0x90; 8]),
+    ] {
+        image[at..at + bytes.len()].copy_from_slice(bytes);
     }
 
-    let mut dummy = DummyElf {
-        ehdr: raw::Elf64_Ehdr {
-            e_ident: [0x7f, b'E', b'L', b'F', 2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-            e_type: raw::ET_EXEC,
-            e_machine: raw::EM_X86_64,
-            e_version: 1,
-            e_entry: 0x400000,
-            e_phoff: core::mem::size_of::<raw::Elf64_Ehdr>() as u64,
-            e_shoff: 0,
-            e_flags: 0,
-            e_ehsize: core::mem::size_of::<raw::Elf64_Ehdr>() as u16,
-            e_phentsize: core::mem::size_of::<raw::Elf64_Phdr>() as u16,
-            e_phnum: 1,
-            e_shentsize: 0,
-            e_shnum: 0,
-            e_shstrndx: 0,
-        },
-        phdr: raw::Elf64_Phdr {
-            p_type: raw::PT_LOAD,
-            p_flags: raw::PF_R | raw::PF_X,
-            p_offset: core::mem::size_of::<raw::Elf64_Ehdr>() as u64
-                + core::mem::size_of::<raw::Elf64_Phdr>() as u64,
-            p_vaddr: 0x400000,
-            p_paddr: 0x400000,
-            p_filesz: 8,
-            p_memsz: 8,
-            p_align: 0x1000,
-        },
-        data: [0x90; 8],
+    // SAFETY (all blocks): the caller's contract; the space is never entered.
+    let mut space = unsafe { AddressSpace::new() }.expect("address space");
+    assert_eq!(unsafe { load(&image, &mut space) }, Ok(CODE));
+    assert_eq!(space.region_count(), 1);
+    let byte = |at: u64| {
+        let frame = space.translate(address(at)).expect("mapped");
+        // SAFETY: a mapped byte of this test's program, identity-mapped.
+        unsafe { (frame as *const u8).read_volatile() }
     };
+    for n in 0..16 {
+        let expected = if n < 8 { 0x90 } else { 0 };
+        assert_eq!(byte(CODE + n), expected, "byte {n}");
+    }
+    assert_eq!(byte(CODE - 1), 0, "the rest of the page is cleared");
+    unsafe { space.destroy() };
 
-    let dummy_bytes = core::slice::from_raw_parts(
-        &dummy as *const _ as *const u8,
-        core::mem::size_of::<DummyElf>(),
-    );
-
-    let mut aspace = AddressSpace::new().expect("aspace new");
-    let va = load_elf(dummy_bytes, &mut aspace).expect("load valid elf");
-    assert_eq!(va.as_u64(), 0x400000);
-    assert_eq!(aspace.region_count(), 1);
-
-    dummy.ehdr.e_ident[0] = 0x00;
-    let bad_magic_bytes = core::slice::from_raw_parts(
-        &dummy as *const _ as *const u8,
-        core::mem::size_of::<DummyElf>(),
-    );
-    let mut aspace2 = AddressSpace::new().unwrap();
-    assert_eq!(
-        load_elf(bad_magic_bytes, &mut aspace2).err(),
-        Some(ParseError::InvalidMagic)
-    );
-
-    dummy.ehdr.e_ident[0] = 0x7f;
-    dummy.ehdr.e_ident[4] = 1; // 32-bit
-    let bad_class_bytes = core::slice::from_raw_parts(
-        &dummy as *const _ as *const u8,
-        core::mem::size_of::<DummyElf>(),
-    );
-    assert_eq!(
-        load_elf(bad_class_bytes, &mut aspace2).err(),
-        Some(ParseError::Not64Bit)
-    );
-
-    dummy.ehdr.e_ident[4] = 2;
-    dummy.ehdr.e_type = 3; // ET_DYN
-    let bad_type_bytes = core::slice::from_raw_parts(
-        &dummy as *const _ as *const u8,
-        core::mem::size_of::<DummyElf>(),
-    );
-    assert_eq!(
-        load_elf(bad_type_bytes, &mut aspace2).err(),
-        Some(ParseError::NotExecutable)
-    );
-
-    aspace.destroy();
-    aspace2.destroy();
-
+    image[16] = 3; // ET_DYN
+    let mut space = unsafe { AddressSpace::new() }.expect("address space");
+    let refused = unsafe { load(&image, &mut space) };
+    assert_eq!(refused, Err(LoadError::Image(ElfError::Unsupported)));
+    assert_eq!(space.region_count(), 0);
+    unsafe { space.destroy() };
     log::info!("[OK] 16.1) ELF loader tests passed");
 }

@@ -1,0 +1,17 @@
+[package]
+name = "probe"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Programs for the kernel's self-test: they end in every possible way"
+
+[dependencies]
+ferrous-userspace.workspace = true
+ferrous-syscall.workspace = true
+
+[lints.rust]
+# Doing forbidden things is what they are for.
+unsafe_code = "allow"
+warnings = "warn"
