@@ -605,6 +605,7 @@ pub enum MemoryError {
 3. **Set Up Kernel Page Tables** -- COMPLETE (Phase 1.3.3, PR #88)
    - `kernel::memory::paging` added: `VirtualAddress` (canonical-form validated), `PhysicalAddress`, `PageTableEntry` + `flags` constants, `PageTable` ([PageTableEntry; 512], 4 KiB-aligned), `KernelPageTable` (Phase 1 mapper — PML4 + PDPT + PD inline)
    - Phase 1 uses **2 MiB huge pages** (PS=1 in PD entries): `PML4[0]→PDPT[0]→PD[0..511]` covers [0, 1 GiB) identity; `PML4[256]→PDPT` creates higher-half alias at `0xFFFF_8000_0000_0000`
+   - Since v0.2.0 both windows cover all of RAM, in whole GiB up to 512 GiB (`MemoryMap::identity_map_end`): one PD per GiB, the first in BSS and the others from the frame allocator. Firmware may load the kernel anywhere in RAM, so a fixed 1 GiB was not enough
    - Boot Step 7 (`setup_page_tables`) populates three raw 4 KiB BSS statics via raw pointer writes (`addr_of_mut!`), loads PML4 physical address into CR3 (`MOV CR3`)
    - CR3 readback verified; higher-half alias confirmed via `read_volatile` through `0xFFFF_8000_...` VA; QEMU boot verification passes
 

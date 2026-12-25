@@ -7,11 +7,13 @@
 # on success, 1 on failure. Suitable for CI pipelines.
 #
 # Usage:
-#   ./scripts/verify-boot.sh [--release] [--timeout <seconds>]
+#   ./scripts/verify-boot.sh [--release] [--timeout <seconds>] [--memory <size>]
 #
 # Options:
 #   --release        Build in release mode (default: debug)
 #   --timeout <s>    Seconds to wait for boot output (default: 30)
+#   --memory <size>  RAM of the virtual machine, as for QEMU -m (default: 256M).
+#                    From about 3 GiB, RAM continues above 4 GiB.
 #
 # Expected output (any missing string = failure):
 #   "=== Ferrous Kernel ==="
@@ -30,6 +32,7 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 
 BUILD_MODE="debug"
 TIMEOUT=30
+MEMORY="256M"
 
 # ---------------------------------------------------------------------------
 # Argument parsing
@@ -43,6 +46,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --timeout)
             TIMEOUT="${2:?--timeout requires a value}"
+            shift 2
+            ;;
+        --memory)
+            MEMORY="${2:?--memory requires a value}"
             shift 2
             ;;
         *)
@@ -170,6 +177,7 @@ EXPECTED_STRINGS=(
 
     # Phase 1.3.3 — virtual memory / page tables
     "CR3 loaded — kernel page tables active"
+    "[OK] Kernel frame allocator has all usable RAM"
     "Higher-half alias verified"
 
     # Phase 1.3.4 — page table management
@@ -440,7 +448,7 @@ run_and_verify() {
     SERIAL_LOG="$PROJECT_ROOT/target/serial-verify.log"
     : > "$SERIAL_LOG"  # truncate
 
-    info "Starting QEMU (timeout: ${TIMEOUT}s)..."
+    info "Starting QEMU (${MEMORY} RAM, timeout: ${TIMEOUT}s)..."
     BOOT_DISK="$PROJECT_ROOT/target/boot-disk"
 
     KVM_FLAG=""
@@ -464,7 +472,7 @@ run_and_verify() {
                 -machine q35 \
                 -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
                 -drive format=raw,file=fat:rw:"$BOOT_DISK" \
-                -m 256M \
+                -m "$MEMORY" \
                 -serial "file:${SERIAL_LOG}" \
                 -no-reboot \
                 -display none &
@@ -482,7 +490,7 @@ run_and_verify() {
             -machine q35 \
             -drive if=pflash,format=raw,readonly=on,file="$OVMF_CODE" \
             -drive format=raw,file=fat:rw:"$BOOT_DISK" \
-            -m 256M \
+            -m "$MEMORY" \
             -serial "file:${SERIAL_LOG}" \
             -no-reboot \
             -display none || true

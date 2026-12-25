@@ -41,7 +41,7 @@ use uefi::prelude::*;
 use crate::boot_info::BootInfo;
 use crate::console::Console;
 use crate::memory::MemoryMap;
-use ferrous_boot_info::{BitmapFrameAllocator, KernelBootInfo, KERNEL_BITMAP_WORDS};
+use ferrous_boot_info::{BitmapFrameAllocator, KernelBootInfo, GIB, KERNEL_BITMAP_WORDS};
 
 // ---------------------------------------------------------------------------
 // Bootstrap stack
@@ -155,14 +155,16 @@ static mut FRAME_ALLOC: BitmapFrameAllocator<KERNEL_BITMAP_WORDS> = BitmapFrameA
 // ---------------------------------------------------------------------------
 // Page tables (Phase 1.3.3)
 //
-// Three raw 4 KiB page tables in BSS.  Populated by `setup_page_tables()`
-// during Step 7 of `kernel_main` (after the frame allocator is live).
+// Three raw 4 KiB page tables in BSS, and one frame for every further GiB of
+// RAM.  Populated by `setup_page_tables()` during Step 7 of `kernel_main`
+// (after the frame allocator is live).
 //
-// Layout after init:
-//   PML4[0]   → PDPT   (identity: VA [0, 1 GiB) = PA [0, 1 GiB))
+// Layout after init, with RAM ending in GiB number n:
+//   PML4[0]   → PDPT   (identity: VA [0, n GiB) = PA [0, n GiB))
 //   PML4[256] → PDPT   (higher-half alias: VA 0xFFFF_8000_... = PA 0x0...)
-//   PDPT[0]   → PD
-//   PD[0..511]→ 512 × 2 MiB huge pages  (PA i×2MiB, Present+Writable+PS)
+//   PDPT[0]   → PT_PD
+//   PDPT[1..n]→ one PD each, from the frame allocator
+//   PD[0..511]→ 512 × 2 MiB huge pages  (Present+Writable+PS)
 // ---------------------------------------------------------------------------
 
 /// Page present (P, bit 0).
@@ -193,7 +195,8 @@ static mut PT_PML4: RawPageTable = RawPageTable([0u64; 512]);
 #[allow(static_mut_refs)]
 static mut PT_PDPT: RawPageTable = RawPageTable([0u64; 512]);
 
-/// PD — 512 × 2 MiB huge-page entries covering [0, 1 GiB).
+/// PD — 512 × 2 MiB huge-page entries covering [0, 1 GiB). The tables for the
+/// rest of RAM come from the frame allocator.
 #[allow(static_mut_refs)]
 static mut PT_PD: RawPageTable = RawPageTable([0u64; 512]);
 
@@ -270,17 +273,27 @@ unsafe fn init_heap() {
 /// pointer value is both the virtual and the physical address.  After `CR3`
 /// is loaded with the returned value:
 ///
-/// - `[0, 1 GiB)` is identity-mapped with 2 MiB huge pages (execution
+/// - `[0, map_end)` is identity-mapped with 2 MiB huge pages (execution
 ///   continues at the same virtual addresses — no jump required).
-/// - `[0xFFFF_8000_0000_0000, 0xFFFF_8000_4000_0000)` aliases the same
-///   physical range (higher-half window for Phase 2).
+/// - The same range from `0xFFFF_8000_0000_0000` aliases it (higher-half
+///   window).
+///
+/// The range can include holes, such as the one for PCI devices below 4 GiB.
+/// The firmware maps them in the same way, and the CPU's memory type registers
+/// keep device memory uncached.
+///
+/// Returns `None` if there is no frame left for a table.
 ///
 /// # Safety
 ///
 /// - Must be called **exactly once**.
 /// - Must be called **single-threaded** with interrupts disabled.
 /// - UEFI identity mapping (`VA == PA`) must still be in effect.
-unsafe fn setup_page_tables() -> u64 {
+/// - `map_end` must be a whole number of GiB, from 1 to 512, and cover all
+///   memory in use ([`ferrous_boot_info::MemoryMap::identity_map_end`]).
+/// - `FRAME_ALLOC` must be initialised if `map_end` is more than 1 GiB.
+#[allow(static_mut_refs)]
+unsafe fn setup_page_tables(map_end: u64) -> Option<u64> {
     // Obtain raw mutable pointers to the three table arrays.
     // Using `addr_of_mut!` avoids creating Rust references to `static mut`
     // (which would require `#[allow(static_mut_refs)]` and risks aliasing).
@@ -297,21 +310,26 @@ unsafe fn setup_page_tables() -> u64 {
     for i in 0..512usize {
         pml4.add(i).write(0u64);
         pdpt.add(i).write(0u64);
-        pd.add(i).write(0u64);
     }
 
-    // PD: 512 × 2 MiB huge pages covering [0, 1 GiB).
-    //   Entry i maps physical address i × 2 MiB.
+    // One PD per GiB, each with 512 × 2 MiB huge pages.
+    //   Entry i of PD g maps physical address g × 1 GiB + i × 2 MiB.
     //   Flags: Present | Writable | HugePage (PS=1).
-    for i in 0..512usize {
-        let phys = (i as u64) * (2 * 1024 * 1024); // i × 2 MiB
-        pd.add(i)
-            .write((phys & PT_PHYS_MASK) | PT_PRESENT | PT_WRITABLE | PT_HUGE);
+    for gib in 0..(map_end / GIB) as usize {
+        let pd = if gib == 0 {
+            pd
+        } else {
+            FRAME_ALLOC.allocate()?.start_address() as *mut u64
+        };
+        for i in 0..512usize {
+            let phys = gib as u64 * GIB + i as u64 * (2 * 1024 * 1024);
+            pd.add(i)
+                .write((phys & PT_PHYS_MASK) | PT_PRESENT | PT_WRITABLE | PT_HUGE);
+        }
+        // PDPT[gib] → PD.  VA == PA (UEFI).
+        pdpt.add(gib)
+            .write((pd as u64 & PT_PHYS_MASK) | PT_PRESENT | PT_WRITABLE);
     }
-
-    // PDPT[0] → PD.
-    let pd_phys = core::ptr::addr_of!(PT_PD) as u64; // VA == PA (UEFI)
-    pdpt.write((pd_phys & PT_PHYS_MASK) | PT_PRESENT | PT_WRITABLE);
 
     // PML4[0] → PDPT  (identity window: VA 0 maps to PA 0).
     let pdpt_phys = core::ptr::addr_of!(PT_PDPT) as u64;
@@ -324,7 +342,7 @@ unsafe fn setup_page_tables() -> u64 {
         .write((pdpt_phys & PT_PHYS_MASK) | PT_PRESENT | PT_WRITABLE);
 
     // Return the physical address of PML4 — this goes directly into CR3.
-    core::ptr::addr_of!(PT_PML4) as u64
+    Some(core::ptr::addr_of!(PT_PML4) as u64)
 }
 
 // ---------------------------------------------------------------------------
@@ -1030,8 +1048,8 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
     //
     // SAFETY: single-threaded, interrupts disabled; FRAME_ALLOC is not yet
     // initialised (total_frames == 0); no other code touches it.
-    let parsed_map = ferrous_boot_info::MemoryMap::parse(&boot_info.memory_map);
-    match parsed_map {
+    let memory_map = ferrous_boot_info::MemoryMap::parse(&boot_info.memory_map);
+    match &memory_map {
         Err(_) => {
             serial_write_str("[WARN] Frame allocator: memory map parse failed — skipping init\r\n");
         }
@@ -1041,7 +1059,7 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
             // interrupts disabled, init called exactly once.
             #[allow(static_mut_refs)]
             unsafe {
-                FRAME_ALLOC.init_from_memory_map(&map);
+                FRAME_ALLOC.init_from_memory_map(map);
             }
 
             let free = unsafe {
@@ -1162,10 +1180,10 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
     //
     // Replaces UEFI's firmware page tables with Ferrous's own minimal set:
     //
-    //   PML4[0]   → PDPT → PD → 512 × 2 MiB huge pages  (identity [0, 1 GiB))
-    //   PML4[256] → PDPT                                  (higher-half alias)
+    //   PML4[0]   → PDPT → PDs → 2 MiB huge pages  (identity, all of RAM)
+    //   PML4[256] → PDPT                           (higher-half alias)
     //
-    // Because we identity-map [0, 1 GiB), the `MOV CR3` instruction and all
+    // Because all of RAM is identity-mapped, the `MOV CR3` instruction and all
     // subsequent loads/stores continue at the same virtual addresses — no
     // far jump to a different VA is needed.
     //
@@ -1177,11 +1195,35 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
     // - `setup_page_tables()` is called exactly once, single-threaded.
     // - Interrupts are disabled (cli executed in efi_main).
     // - UEFI identity mapping is still in effect (VA == PA for all statics).
-    // - Identity mapping covers [0, 1 GiB) ⊇ {current RIP, RSP, statics},
-    //   so execution is unaffected by the CR3 switch.
+    // - The check below confirms that the identity mapping covers the current
+    //   RIP, RSP and statics, so execution is unaffected by the CR3 switch.
     serial_write_str("\r\n[...] Setting up kernel page tables\r\n");
 
-    let pml4_phys = unsafe { setup_page_tables() };
+    let map_end = match &memory_map {
+        Ok(map) => map.identity_map_end(),
+        Err(_) => ferrous_boot_info::IDENTITY_MAP_MIN, // Step 6 has warned
+    };
+
+    // What the CPU needs right after the switch. If any of it were unmapped,
+    // the machine would reset without a word.
+    let needed = [
+        kernel_main as *const () as u64,
+        core::ptr::addr_of!(HEAP_STORAGE) as u64 + HEAP_SIZE as u64 - 1,
+        core::ptr::addr_of!(PT_PML4) as u64,
+        stack_top as u64 - 1,
+        core::ptr::from_ref(boot_info) as u64 + size_of::<KernelBootInfo>() as u64 - 1,
+    ];
+    if needed.iter().any(|&address| address >= map_end) {
+        serial_write_str("[FAIL] The firmware loaded the kernel above the memory it can map: 0x");
+        serial_write_usize_hex(kernel_main as *const () as usize);
+        serial_write_str("\r\n");
+        halt();
+    }
+
+    let Some(pml4_phys) = (unsafe { setup_page_tables(map_end) }) else {
+        serial_write_str("[FAIL] No memory for the kernel page tables\r\n");
+        halt();
+    };
 
     serial_write_str("[INFO] PML4 physical address: 0x");
     serial_write_usize_hex(pml4_phys as usize);
@@ -1230,12 +1272,12 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
     }
 
     // Print the mapped ranges.
-    serial_write_str(
-        "[INFO] Identity map: [0x0000000000000000, 0x0000000040000000)  1 GiB  2 MiB pages\r\n",
-    );
-    serial_write_str(
-        "[INFO] Higher-half:  [0xffff800000000000, 0xffff800040000000) → same physical\r\n",
-    );
+    serial_write_str("[INFO] Identity map: [0x0, 0x");
+    serial_write_usize_hex(map_end as usize);
+    serial_write_str(")  ");
+    serial_write_usize((map_end / GIB) as usize);
+    serial_write_str(" GiB  2 MiB pages\r\n");
+    serial_write_str("[INFO] Higher-half:  the same range from 0xffff800000000000\r\n");
 
     // Probe the higher-half alias: read a u64 through the higher-half window
     // and compare it to the same u64 read through the identity window.
@@ -1391,7 +1433,7 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
     // --- Test C: guard page activation ---
     //
     // The kernel stack static starts at `stack_bottom`.  That address is
-    // within [0, 1 GiB), covered by a 2 MiB huge PD entry.  We split that
+    // within the identity map, covered by a 2 MiB huge PD entry.  We split that
     // entry and mark the first 4 KiB (the guard zone) non-present.
     let guard_va = unsafe { core::ptr::addr_of!(KERNEL_STACK) as u64 };
     let above_guard = guard_va + 4096; // first usable stack page
@@ -1772,13 +1814,10 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
         Ok(kmap) => {
             // SAFETY: kernel's frame allocator is uninitialised at this point;
             // single-threaded, interrupts disabled.
-            // Use init_below so we only mark frames in the 1 GiB identity-
-            // mapped window as free — this avoids writing to the upper 15/16
-            // of the 2 MiB BSS bitmap (which would cause ~250k page faults in
-            // QEMU TCG mode and hang the emulator).
-            const IDENTITY_MAP_END: u64 = 0x4000_0000; // 1 GiB
+            // The kernel accesses frames through the identity map, so it can
+            // only use those that Step 7 has mapped.
             unsafe {
-                ferrous_kernel::memory::frame_allocator::init_below(&kmap, IDENTITY_MAP_END);
+                ferrous_kernel::memory::frame_allocator::init_below(&kmap, map_end);
             }
 
             // The kernel allocator was seeded from the raw memory map, which
@@ -1791,6 +1830,17 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
             // SAFETY: VA==PA holds; CR3 points to the kernel PML4; single-
             // threaded with interrupts disabled.
             unsafe { reserve_bootstrap_page_table_frames() };
+
+            // The boot allocator covers all of RAM and has handed out the page
+            // tables and a test frame, so the kernel's must have no less.
+            #[allow(static_mut_refs)]
+            let boot_free = unsafe { FRAME_ALLOC.free_frames() };
+            let kernel_free = ferrous_kernel::memory::frame_allocator::free_frames().unwrap_or(0);
+            assert!(
+                kernel_free >= boot_free,
+                "the kernel can use only {kernel_free} of {boot_free} frames"
+            );
+            log::info!("[OK] Kernel frame allocator has all usable RAM ({kernel_free} frames)");
 
             // SAFETY: frame allocator initialised and bootstrap PT frames
             // reserved; CR3 is valid; VA==PA holds; single-threaded.
@@ -1974,7 +2024,7 @@ const USER_STACK_VA: u64 = 0x0000_2000_0000_0000;
 const USER_PAGE_SIZE: u64 = 4096;
 /// A user-half address the smoke test never maps.
 const USER_UNMAPPED_VA: u64 = 0x0000_3000_0000_0000;
-/// Inside the `[0, 1 GiB)` identity map: present, but supervisor-only.
+/// Inside the identity map: present, but supervisor-only.
 const KERNEL_IDENTITY_VA: u64 = 0x0010_0000;
 /// Start of the kernel higher half.
 const KERNEL_HIGH_VA: u64 = 0xFFFF_8000_0000_0000;

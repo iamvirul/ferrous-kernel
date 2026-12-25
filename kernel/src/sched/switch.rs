@@ -12,7 +12,7 @@
 //!
 //! Steps 1 and 2 run before the stack switch. That is safe because every
 //! kernel stack, TCB, and this code are mapped identically under every page
-//! table root (the `[0, 1 GiB)` identity map is shared by all of them).
+//! table root (the identity map of RAM is shared by all of them).
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
