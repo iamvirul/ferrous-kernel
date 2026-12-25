@@ -128,6 +128,11 @@ back to the sender, so the compiler rules out storing or releasing one twice.
   capabilities, none is stored, the message is lost and the receiver gets `EMFILE`. A receiver that
   accepts both (bits 0 and 1) gets the capabilities and the buffer, or an error and neither. If the
   message was a call, the reply is still owed. These are the rules of ADR-0014 §4.
+- **A dead capability needs no room.** If the table is full, storing one capability first clears revoked
+  ones, as always (ADR-0010 §4). That can include one from the same message that was revoked on the
+  way (§3). The receiver cannot tell: its handle is `EBADF` either way, and never names the capability
+  that took the slot. Losing the message instead would let a revocation cost the receiver a message it
+  has room for.
 - The message pointer is checked again before anything is stored, so a receiver never holds a
   capability whose handle it was not told.
 - This closes the gap ADR-0011 §4 left open: a process now learns which capabilities it received.
@@ -371,7 +376,7 @@ second `flags` bit).
   - capabilities arrive with exactly the rights asked for, in requests and in replies, and the
     receiver can use them after the sender has removed its own;
   - a missing `GRANT`, too many rights or a dead handle among several sends nothing and leaks no node;
-  - one that is revoked in transit arrives and is `EBADF`;
+  - one that is revoked in transit arrives and is `EBADF`, also when the next one takes its slot;
   - not accepted, no room, a closed endpoint and an invalid message pointer leave no node behind,
     also together with a buffer;
   - a blocked sender, receiver and caller each get `EBADF` when their capability is revoked, while
@@ -427,7 +432,7 @@ second `flags` bit).
   task can.
 
   Validated in QEMU in debug and release builds by boot checks 31.1–31.7 and ring-3 checks 82–90. All
-  30 mutants tried are caught.
+  31 mutants tried are caught.
 
   Not exercised by any test: a full derivation tree during a send, and an interrupt between revoking
   and ending the waits, which only a kernel task could take.

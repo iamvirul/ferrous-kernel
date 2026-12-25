@@ -140,6 +140,10 @@ impl Envelope {
 
 /// Store `caps` in `space` and return their handles, 0 where there is none.
 /// Stores all of them or none.
+///
+/// One that was revoked on the way needs no room: in a full table, storing
+/// the next may clear it again. Its handle is `EBADF` either way, and the
+/// slot's new generation keeps it from naming the next one (ADR-0015 §4).
 fn store_all(
     space: &CapabilitySpace,
     caps: [Option<CarriedCap>; MAX_MESSAGE_CAPS],
