@@ -152,7 +152,7 @@ Every milestone must advance these core goals:
 | ADR | Title | Status |
 |-----|-------|--------|
 | ADR-0002 | [Kernel and User Mode Transition Mechanism](adr/ADR-0002-kernel-user-mode-transition.md) | Accepted |
-| ADR-0003 | [Process Model and User Programs](adr/ADR-0003-process-model.md) | Proposed |
+| ADR-0003 | [Process Model and User Programs](adr/ADR-0003-process-model.md) | Accepted |
 | ADR-0004 | [Scheduler Algorithm and Run Queue](adr/ADR-0004-scheduler-algorithm.md) | Accepted |
 | ADR-0005 | [Capability Data Structures](adr/ADR-0005-capability-data-structures.md) | Accepted |
 | ADR-0006 | [IPC Mechanism: Endpoints, Channels and Messages](adr/ADR-0006-ipc-mechanism.md) | Accepted |
@@ -219,7 +219,7 @@ Every milestone must advance these core goals:
 | Task | Issue | Status | Priority |
 |------|-------|--------|----------|
 | 2.5.1 Minimal Init Process | #84 | Design proposed (ADR-0003) | Critical |
-| 2.5.2 Core Syscalls (exit, yield, send, receive) | #85 | Design proposed (ADR-0003) | Critical |
+| 2.5.2 Core Syscalls (exit, yield, send, receive) | #85 | Complete (ADR-0003) | Critical |
 | 2.5.3 Load and Execute First Userspace Binary | #86 | Design proposed (ADR-0003) | Critical |
 
 **Dependencies:** 2.1 through 2.4 must be complete.

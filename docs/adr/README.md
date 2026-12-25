@@ -84,7 +84,7 @@ ADRs have the following statuses:
 |--------|-------|--------|------|
 | ADR-0001 | [Kernel Entry Point Handoff and UEFI Boot Services Exit Strategy](ADR-0001-kernel-entry-point-handoff.md) | Approved | 2026-03-01 |
 | ADR-0002 | [Kernel and User Mode Transition Mechanism](ADR-0002-kernel-user-mode-transition.md) | Accepted | 2026-05-27 |
-| ADR-0003 | [Process Model and User Programs](ADR-0003-process-model.md) | Proposed | 2026-12-25 |
+| ADR-0003 | [Process Model and User Programs](ADR-0003-process-model.md) | Accepted | 2026-12-25 |
 | ADR-0004 | [Scheduler Algorithm and Run Queue](ADR-0004-scheduler-algorithm.md) | Accepted | 2026-11-24 |
 | ADR-0005 | [Capability Data Structures](ADR-0005-capability-data-structures.md) | Accepted | 2026-12-09 |
 | ADR-0006 | [IPC Mechanism: Endpoints, Channels and Messages](ADR-0006-ipc-mechanism.md) | Accepted | 2026-12-22 |

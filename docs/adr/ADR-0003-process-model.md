@@ -1,6 +1,6 @@
 # ADR-0003: Process Model and User Programs
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Date:** 2026-12-25  
 **Deciders:** iamvirul  
 **Tags:** phase-2, processes, scheduler, elf, syscalls, faults
@@ -321,11 +321,11 @@ ADR-0012 (a parent holds a capability to its child).
 ## Implementation Plan
 
 **#85, core system calls:**
-- [ ] Processes own their address space. Layout rules, cleared pages, and a hardened ELF loader.
-- [ ] User tasks: creation, first entry into ring 3, reuse of slots and kernel stacks.
-- [ ] One path for ending; exceptions from ring 3; `spawn` and `wait`.
-- [ ] `lib/userspace`, the build of `userspace/`, and a test program that uses both.
-- [ ] Self-tests: yield and exit seen by the kernel; every resource comes back; more programs one after
+- [x] Processes own their address space. Layout rules, cleared pages, and a hardened ELF loader.
+- [x] User tasks: creation, first entry into ring 3, reuse of slots and kernel stacks.
+- [x] One path for ending; exceptions from ring 3; `spawn` and `wait`.
+- [x] `lib/userspace`, the build of `userspace/`, and a test program that uses both.
+- [x] Self-tests: yield and exit seen by the kernel; every resource comes back; more programs one after
   another than there are task slots; each kind of crash; malformed images; spawn and wait errors.
 
 **#84, init:**
@@ -371,6 +371,22 @@ ADR-0012 (a parent holds a capability to its child).
 ## Status History
 
 - 2026-12-25: Created (Status: Proposed)
+- 2026-12-25: Accepted (PR #194). #85 implemented in:
+  - `ferrous-elf`: what makes an image acceptable, host-tested with hostile input;
+  - `ferrous-syscall`: numbers 19 and 20, `ENOEXEC`, `ExitStatus` and decoding for programs;
+  - `ferrous-userspace` and `userspace/probe`, built by `kernel/build.rs`;
+  - `kernel/src/task/program.rs`: starting, ending and waiting; `sched::spawn_user`, which reuses slots;
+  - `boot/src/main.rs`: exceptions from ring 3.
+
+  *As built:*
+  - The kernel stack of a program's task is 32 KiB. With 16, starting a program overflowed it in debug
+    builds. There is no guard page below it, so every switch checks that its lowest bytes are untouched.
+  - `SYSCALL` now also clears NT, AC and IOPL. A program could set NT, and the next `IRETQ`, of whichever
+    task the timer had interrupted, then faulted in the kernel and halted the machine.
+  - A mapping that fails for lack of memory now also frees the page tables made for it.
+
+  Validated in QEMU in debug and release builds by boot checks 32.1–32.8. 32 of 33 mutants are caught.
+  The other lets DF into the kernel, which QEMU's emulator clears by itself.
 
 ---
 
@@ -383,5 +399,5 @@ ADR-0012 (a parent holds a capability to its child).
 ## Approval
 
 - **Proposed by:** iamvirul on 2026-12-25
-- **Accepted by:** —
+- **Accepted by:** iamvirul on 2026-12-25 (PR #194)
 - **Reviewed by:** —
