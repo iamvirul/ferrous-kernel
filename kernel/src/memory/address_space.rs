@@ -28,7 +28,7 @@
 //!     .expect("out of physical memory");
 //!
 //! let region = VirtualRegion {
-//!     base: VirtualAddress::try_new(0x1000_0000).unwrap(),
+//!     base: VirtualAddress::try_new(0x1000_0000_0000).unwrap(),
 //!     size: 4096,
 //!     kind: RegionKind::Data,
 //! };

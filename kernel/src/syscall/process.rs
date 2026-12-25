@@ -56,10 +56,18 @@ pub unsafe fn sys_process_spawn(
     if gift == 0 && !rights.is_empty() {
         return Err(SyscallError::Invalid);
     }
-    let image = read_image(image, image_len)?;
     let gift = match gift {
         0 => None,
         handle => Some(space.lend(handle_arg(handle)?, rights).map_err(errno)?),
+    };
+    let image = match read_image(image, image_len) {
+        Ok(image) => image,
+        Err(error) => {
+            if let Some(gift) = gift {
+                gift.release();
+            }
+            return Err(error);
+        }
     };
     let child = program::spawn(&process, &image, gift).map_err(spawn_errno)?;
     Ok(child.raw())

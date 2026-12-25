@@ -2,7 +2,9 @@
 //! §7).
 //!
 //! - [`entry!`] names the program's main function.
-//! - [`syscall`] has a safe function for every system call.
+//! - [`syscall`] has a safe function for every system call but one:
+//!   `sys_cap_delegate` needs a pid, which programs never learn. They pass
+//!   capabilities in messages.
 //! - [`log!`] writes a formatted line to the kernel log.
 //!
 //! There is no allocator and no standard library. A program starts with a

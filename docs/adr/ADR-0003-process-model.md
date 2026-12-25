@@ -384,8 +384,10 @@ ADR-0012 (a parent holds a capability to its child).
   - `SYSCALL` now also clears NT, AC and IOPL. A program could set NT, and the next `IRETQ`, of whichever
     task the timer had interrupted, then faulted in the kernel and halted the machine.
   - A mapping that fails for lack of memory now also frees the page tables made for it.
+  - The kernel heap is behind an interrupt-safe lock, because starting a program allocates in a system
+    call. Running out of heap is an error there, never a panic.
 
-  Validated in QEMU in debug and release builds by boot checks 32.1–32.8. 32 of 33 mutants are caught.
+  Validated in QEMU in debug and release builds by boot checks 32.1–32.8. 37 of 38 mutants are caught.
   The other lets DF into the kernel, which QEMU's emulator clears by itself.
 
 ---

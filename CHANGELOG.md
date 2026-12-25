@@ -623,7 +623,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Boot smoke test 32.1–32.8: exits, 12 kinds of crash, everything a crashed
   program held, more programs than task slots, and a start that runs out of
   memory at each allocation in turn.
-- 33 mutants, 32 caught. The other needs real hardware to show.
+- 38 mutants, 37 caught. The other needs real hardware to show.
 
 #### Documentation and Tooling
 - README badges: CI, Release, CodeQL, latest release version, license,
@@ -642,6 +642,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   return then faulted in the kernel.
 - Mapping memory lost up to two page-table frames when it ran out of memory
   halfway.
+- The kernel heap's lock left interrupts on. A system call that allocates could
+  have waited forever for a task that was interrupted while allocating.
+- The unit tests did not run in CI. The step failed at linking, and its failure
+  was ignored. It runs the tests of the pure crates now, and can fail.
 
 #### Phase 2.4.3 - Stale translations after unmapping
 - Unmapping a page did not flush the TLB, so memory of the active address

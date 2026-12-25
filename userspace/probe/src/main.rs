@@ -7,6 +7,7 @@ mod orders;
 
 use core::arch::asm;
 
+use ferrous_syscall::{decode_result, SyscallNumber};
 use ferrous_userspace::syscall::{self, Accept, Handle};
 use ferrous_userspace::{
     entry, set_panic_log, ExitStatus, Message, Rights, SyscallError, BOOTSTRAP,
@@ -50,8 +51,8 @@ fn main() -> i32 {
 /// fault, which is another task's that the timer interrupted: the parent keeps
 /// the CPU busy, so that there is one when this program yields.
 fn set_flags() -> i32 {
-    const SEND: u64 = 11;
-    const REPLY: u64 = 14;
+    const SEND: u64 = SyscallNumber::IpcSend as u64;
+    const REPLY: u64 = SyscallNumber::IpcReply as u64;
     // One message that must be refused and one that must not be, so that
     // neither garbage nor zeroes in place of them give the right answers.
     let bad = Message {
@@ -107,7 +108,7 @@ fn with_flags(number: u64, first: u64, second: &Message) -> syscall::Result<u64>
             out("rcx") _, out("r11") _,
         );
     }
-    ferrous_syscall::decode_result(result)
+    decode_result(result)
 }
 
 fn hoard(order: &Message) -> i32 {
@@ -237,11 +238,14 @@ fn start_another(order: &Message) -> i32 {
     ) {
         return 11;
     }
-    // SAFETY: never read by this program, only passed to the kernel, which is
-    // to refuse it.
-    let unmapped = unsafe { core::slice::from_raw_parts(0x3000_0000_0000 as *const u8, 64) };
-    if refused(spawn(frames, unmapped, None), SyscallError::Fault) {
+    // Nothing is mapped there. With a good gift, which must not be lost; and
+    // with one that may not be given, which is found out first.
+    const UNMAPPED: u64 = 0x3000_0000_0000;
+    if spawn_at(frames, UNMAPPED, frames) != Err(SyscallError::Fault) {
         return 12;
+    }
+    if spawn_at(frames, UNMAPPED, myself) != Err(SyscallError::Access) {
+        return 16;
     }
     if syscall::process_wait(myself) != Err(SyscallError::Invalid) {
         return 13;
@@ -250,4 +254,25 @@ fn start_another(order: &Message) -> i32 {
         return 14;
     }
     0
+}
+
+/// `process_spawn` with 64 bytes at `image`, which need not be memory, and a
+/// gift with no rights. A slice could not even be made of such an address.
+fn spawn_at(frames: Handle, image: u64, gift: Handle) -> syscall::Result<u64> {
+    let result: u64;
+    // SAFETY: `spawn` writes to no memory of this program, and it is the kernel
+    // that decides whether `image` can be read.
+    unsafe {
+        asm!(
+            "syscall",
+            inout("rax") SyscallNumber::ProcessSpawn as u64 => result,
+            in("rdi") frames.raw(),
+            in("rsi") image,
+            in("rdx") 64_u64,
+            in("r10") gift.raw(),
+            in("r8") 0_u64,
+            out("rcx") _, out("r11") _,
+        );
+    }
+    decode_result(result)
 }

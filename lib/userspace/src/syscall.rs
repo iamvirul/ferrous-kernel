@@ -1,4 +1,4 @@
-//! A safe function for every system call (ADR-0007 and its successors).
+//! Safe functions for the system calls (ADR-0007 and its successors).
 //!
 //! They are safe because the kernel checks every argument, and writes only to
 //! memory that is passed to it as `&mut`. Errors are the kernel's
