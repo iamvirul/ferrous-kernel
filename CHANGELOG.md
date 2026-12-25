@@ -581,6 +581,29 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - 32 mutants, all caught. One, a copy that ran past a page boundary into
   whatever frame came next, survived until the test scattered the frames.
 
+#### Phase 2.4.4 - Capabilities in Messages (ADR-0015)
+- A message can carry up to four capabilities. They are copied, with rights
+  the sender chooses for each, and need `GRANT`. The message holds them on
+  the way, so the sender may exit, and revoking the original reaches them.
+- Badges: `sys_cap_derive_endpoint` (18) puts a number in an endpoint
+  capability. The kernel stamps it on every message sent with it, so a
+  server knows its clients and they cannot pose as each other. Only a holder
+  of `READ` can set one, and only once.
+- Receivers opt in with bit 1 of `flags`, and get every capability and the
+  buffer of a message, or nothing.
+- Revoking an endpoint capability ends the wait of every task queued with it
+  (`EBADF`). Before, a revoked receiver still got one more message. A call
+  that was received is still answered.
+- **ABI change:** bytes 27–30 of `Message` are now `cap_rights`. They had to
+  be 0, as did `cap_count`.
+- A process's capability table grows from 8 to 12 KiB.
+- `Exchange` owns the messages in it and returns one that is not received,
+  so nothing a message carries can be stored or released twice.
+- Boot smoke test 31.1–31.7 runs #83's scenario and every failure path
+  between three processes. In ring-3 checks 82–90, the test program lends a
+  capability to a server and uses the one it gets back.
+- 30 mutants, all caught. A full derivation tree during a send is not tested.
+
 #### Documentation and Tooling
 - README badges: CI, Release, CodeQL, latest release version, license,
   Rust language, and architecture

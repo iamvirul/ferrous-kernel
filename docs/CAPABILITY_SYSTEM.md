@@ -267,6 +267,9 @@ Restricted subsets of parent capabilities.
 
 Transfer a capability from one process to another via IPC.
 
+> **Superseded by [ADR-0015](adr/ADR-0015-ipc-capabilities.md):** a message carries copies, with rights
+> the sender chooses. To give a capability away, the sender removes its own afterwards.
+
 **Security Properties**:
 - Only the holder can grant their capability
 - Grant operation is explicit and logged

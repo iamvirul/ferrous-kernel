@@ -107,7 +107,8 @@ A live node is *held* while a table slot contains it. Two operations end that.
 
 **`revoke(node)`** frees the node and its entire subtree.
 
-The invariant is that **every live node is held.** The pool therefore never holds more
+The invariant is that **every live node is held** (since [ADR-0015](ADR-0015-ipc-capabilities.md),
+by a table slot or by a message in transit, of which there are at most 256). The pool therefore never holds more
 nodes than the tables hold capabilities, and a table's 255 slots bound what one process
 can take from it.
 

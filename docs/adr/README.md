@@ -95,7 +95,7 @@ ADRs have the following statuses:
 | ADR-0012 | [Initial Capability Space for Processes](ADR-0012-initial-capability-space.md) | Accepted | 2026-12-22 |
 | ADR-0013 | [Synchronous Send, Receive and Call](ADR-0013-synchronous-send-receive-call.md) | Accepted | 2026-12-22 |
 | ADR-0014 | [Message Buffers](ADR-0014-message-buffers.md) | Accepted | 2026-12-23 |
-| ADR-0015 | [Capabilities in Messages and Endpoint Badges](ADR-0015-ipc-capabilities.md) | Proposed | 2026-12-25 |
+| ADR-0015 | [Capabilities in Messages and Endpoint Badges](ADR-0015-ipc-capabilities.md) | Accepted | 2026-12-25 |
 
 ---
 

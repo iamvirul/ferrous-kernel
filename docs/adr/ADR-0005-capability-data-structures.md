@@ -150,6 +150,8 @@ pub struct Capability { object: ObjectRef, rights: Rights }   // fields private
 - **16 bytes, `Copy`, no `Drop`, no pointers**, checked by a compile-time
   `size_of::<Capability>() <= 16` assertion. `Option<Capability>` uses the enum tag's
   niche and stays 16 bytes, which is also checked.
+  *Since [ADR-0015](ADR-0015-ipc-capabilities.md), an endpoint capability can have a 64-bit badge, so
+  the size is 24 bytes.*
 - **The null capability is the empty slot 0**, not an `ObjectRef` variant. No value of
   this type can mean "nothing", so every `Capability` names a real object.
 - **Minting.** `Capability::new(object, rights)` is called only on object-creation paths
