@@ -164,7 +164,7 @@ Every milestone must advance these core goals:
 | ADR-0012 | [Initial Capability Space for Processes](adr/ADR-0012-initial-capability-space.md) | Accepted |
 | ADR-0013 | [Synchronous Send, Receive and Call](adr/ADR-0013-synchronous-send-receive-call.md) | Accepted |
 | ADR-0014 | [Message Buffers](adr/ADR-0014-message-buffers.md) | Accepted |
-| ADR-0015 | [Capabilities in Messages and Endpoint Badges](adr/ADR-0015-ipc-capabilities.md) | Proposed |
+| ADR-0015 | [Capabilities in Messages and Endpoint Badges](adr/ADR-0015-ipc-capabilities.md) | Accepted |
 
 ### Milestones
 
@@ -210,7 +210,7 @@ Every milestone must advance these core goals:
 | 2.4.1 Endpoint and Channel Data Structures | #80 | Complete (ADR-0006) | Critical |
 | 2.4.2 Synchronous Send/Receive | #81 | Complete (ADR-0013) | Critical |
 | 2.4.3 Message Buffer Management | #82 | Complete (ADR-0014) | High |
-| 2.4.4 IPC Capability Integration | #83 | Design proposed (ADR-0015) | High |
+| 2.4.4 IPC Capability Integration | #83 | Complete (ADR-0015) | High |
 
 **Dependencies:** 2.2 (scheduler) and 2.3.1 (capability structures) must be complete.
 

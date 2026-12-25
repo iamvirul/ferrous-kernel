@@ -1,6 +1,6 @@
 # ADR-0015: Capabilities in Messages and Endpoint Badges
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Date:** 2026-12-25  
 **Deciders:** iamvirul  
 **Tags:** phase-2, ipc, capabilities, security, syscalls
@@ -124,10 +124,10 @@ back to the sender, so the compiler rules out storing or releasing one twice.
 `sys_ipc_receive` and `sys_ipc_call`. Without it, they are released, and the message shows none
 (`cap_count` is 0). Otherwise any client could fill the quota of a server that never looks at `caps`.
 
-- **All or nothing.** If the receiver's table or quota has no room for all of them, none is stored,
-  the message is lost and the receiver gets `EMFILE`. A message with both capabilities and a buffer
-  arrives with both, or fails and leaves neither. If it was a call, the reply is still owed. These are
-  the rules of ADR-0014 §4.
+- **All or nothing, of what the receiver accepts.** If its table or quota has no room for all of the
+  capabilities, none is stored, the message is lost and the receiver gets `EMFILE`. A receiver that
+  accepts both (bits 0 and 1) gets the capabilities and the buffer, or an error and neither. If the
+  message was a call, the reply is still owed. These are the rules of ADR-0014 §4.
 - The message pointer is checked again before anything is stored, so a receiver never holds a
   capability whose handle it was not told.
 - This closes the gap ADR-0011 §4 left open: a process now learns which capabilities it received.
@@ -358,12 +358,12 @@ second `flags` bit).
 
 ## Implementation Plan
 
-- [ ] `ferrous-cap`: the badge, its rules and its inheritance, host-tested.
-- [ ] `ferrous-ipc`: `cap_rights`, the generic `Exchange` and cancelling, host-tested.
-- [ ] Kernel: capabilities in transit, delivery and undo, badges on send and call.
-- [ ] Kernel: withdraw queued tasks on revocation.
-- [ ] Syscall 18 and the new `flags` bit.
-- [ ] Boot self-test (next free step), between processes:
+- [x] `ferrous-cap`: the badge, its rules and its inheritance, host-tested.
+- [x] `ferrous-ipc`: `cap_rights`, the generic `Exchange` and cancelling, host-tested.
+- [x] Kernel: capabilities in transit, delivery and undo, badges on send and call.
+- [x] Kernel: withdraw queued tasks on revocation.
+- [x] Syscall 18 and the new `flags` bit.
+- [x] Boot self-test (next free step), between processes:
   - #83's scenario: A gives B a send-only badged capability, B sends, A sees the badge, A revokes, and
     B's next send fails;
   - a badge survives derive, delegate and a message, cannot be changed, and cannot be set without
@@ -377,8 +377,8 @@ second `flags` bit).
   - a blocked sender, receiver and caller each get `EBADF` when their capability is revoked, while
     another client of the same endpoint is not disturbed;
   - a call that was already received is still answered.
-- [ ] Ring-3 test program: send a capability, receive one and use it, and see its badge in the echo.
-- [ ] Docs: `IPC_ARCHITECTURE.md`, `CAPABILITY_SYSTEM.md`, the ADRs above, ROADMAP, CHANGELOG.
+- [x] Ring-3 test program: send a capability, receive one and use it, and see its badge in the echo.
+- [x] Docs: `IPC_ARCHITECTURE.md`, `CAPABILITY_SYSTEM.md`, the ADRs above, ROADMAP, CHANGELOG.
 
 ---
 
@@ -412,6 +412,25 @@ second `flags` bit).
 ## Status History
 
 - 2026-12-25: Created (Status: Proposed)
+- 2026-12-25: Accepted (PR #191). Implemented in PR #192:
+  - `ferrous-cap`: the badge, `Capability::{child, badged_child}` and `CapError::AlreadyBadged`;
+  - `ferrous-ipc`: `cap_rights`, and `Exchange`, which owns the messages in it and gives an unsent
+    one back (`Outcome::Unsent`);
+  - `kernel/src/cap/`: `CarriedCap`, a capability in transit, with `lend` and `store`, which
+    `delegate` now uses too;
+  - `kernel/src/ipc/`: `Envelope`, a message with everything it carries, `Via`, the capability an
+    operation goes through, and `end_revoked_waits`;
+  - `kernel/src/syscall/`: number 18 and `flags` bit 1.
+
+  *As built,* sending and receiving also check that the capability is still live inside the scope that
+  queues the task. A system call cannot be interrupted between its check and that point, but a kernel
+  task can.
+
+  Validated in QEMU in debug and release builds by boot checks 31.1–31.7 and ring-3 checks 82–90. All
+  30 mutants tried are caught.
+
+  Not exercised by any test: a full derivation tree during a send, and an interrupt between revoking
+  and ending the waits, which only a kernel task could take.
 
 ---
 
@@ -424,5 +443,5 @@ second `flags` bit).
 ## Approval
 
 - **Proposed by:** iamvirul on 2026-12-25
-- **Accepted by:** —
+- **Accepted by:** iamvirul on 2026-12-25 (PR #191)
 - **Reviewed by:** —

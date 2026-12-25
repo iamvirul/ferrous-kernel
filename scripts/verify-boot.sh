@@ -277,7 +277,7 @@ EXPECTED_STRINGS=(
 
     # Phase 2.3.1 — capability data structures (ADR-0005)
     "Capability data structure smoke test (Phase 2.3.1)"
-    "[OK] 24.1) table built in place on the heap (256 slots, 8192 bytes); new process has 0 capabilities"
+    "[OK] 24.1) table built in place on the heap (256 slots, 12288 bytes); new process has 0 capabilities"
     "[OK] 24.2) insert/check round trip; wrong type and missing rights denied"
     "[OK] 24.3) null handle and slot 0 are inert"
     "[OK] 24.4) stale handle rejected after slot reuse (slot 1: generation 1 -> 2)"
@@ -297,7 +297,7 @@ EXPECTED_STRINGS=(
     "[OK] 26.1) registry: monotonic pids, lookup, unregister, no reuse"
     "[OK] 26.2) caller from the scheduler: kernel task has no capabilities; set_owner works"
     "[OK] 26.3) received quota: delegation 129 refused (EMFILE); target still derives; revoking reopens it"
-    "[OK] 26.4) all 13 capability errors map to their errnos"
+    "[OK] 26.4) all 14 capability errors map to their errnos"
     "[OK] 26.5) handlers validate arguments; a revoked handle is EBADF for remove and delegate"
     "[OK] 26.6) node pool: 4096 derive-and-remove rounds leave it unchanged"
     "[OK] 26.7) a kernel task cannot use a registered process's live capability"
@@ -346,6 +346,16 @@ EXPECTED_STRINGS=(
     "[OK] 30.6) unmapped memory is not reachable through a stale translation"
     "[OK] Message buffer smoke test complete"
 
+    # Phase 2.4.4 — Capabilities in messages, badges, revocation (ADR-0015)
+    "[OK] 31.1) badge identifies the client; revoking one leaves the other"
+    "[OK] 31.2) only a receiver sets a badge, once; every copy keeps it"
+    "[OK] 31.3) capabilities arrive with the rights asked for, and outlive the sender's"
+    "[OK] 31.4) one capability that cannot be sent: nothing is sent, nothing is lost"
+    "[OK] 31.5) a capability revoked on the way arrives, and is dead"
+    "[OK] 31.6) unwanted, undeliverable and unsent: all or nothing, and nothing leaks"
+    "[OK] 31.7) revoking ends waits, not received calls, and disturbs no one else"
+    "[OK] IPC capability smoke test complete"
+
     # Phase 2.1.4 — Kernel / User Mode Transition
     "Kernel/user mode transition smoke test (Phase 2.1.4)"
     "[OK] 17.1) GDT + TSS loaded (DPL=3 segments active)"
@@ -353,7 +363,7 @@ EXPECTED_STRINGS=(
     "[OK] 17.3) User code + stack pages mapped"
 
     # Phase 2.1.5 — System call interface. The ring-3 program checks every
-    # syscall result itself and exits with code 0 only if all 80 checks
+    # syscall result itself and exits with code 0 only if all 89 checks
     # passed (a non-zero code names the failing check), so this line proves
     # the dispatcher, the error encoding, repeated SYSCALL/SYSRET, and
     # (checks 15-37, ADR-0011) the capability syscalls. It runs as init, so
@@ -361,7 +371,7 @@ EXPECTED_STRINGS=(
     # checks 46-53 creating and closing an endpoint (ADR-0006). In checks
     # 54-70 it talks to a server process, so it is switched out and resumed
     # in its own address space (ADR-0013). In checks 71-81 they exchange
-    # message buffers (ADR-0014).
+    # message buffers (ADR-0014), and in checks 82-90 capabilities (ADR-0015).
     "System call interface smoke test (Phase 2.1.5)"
     "[OK] 18.1) Ring-3 syscall test program loaded"
     "sys_exit: process exited with code 0"

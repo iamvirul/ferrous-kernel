@@ -107,9 +107,11 @@ A live node is *held* while a table slot contains it. Two operations end that.
 
 **`revoke(node)`** frees the node and its entire subtree.
 
-The invariant is that **every live node is held.** The pool therefore never holds more
-nodes than the tables hold capabilities, and a table's 255 slots bound what one process
-can take from it.
+The invariant is that **every live node is held**: by a table slot or, since
+[ADR-0015](ADR-0015-ipc-capabilities.md), by a message in transit. The pool therefore never
+holds more nodes than there are capabilities in tables and in messages. A table has 255 slots,
+and messages carry at most 256 capabilities in total (64 tasks × 4). One process can take 255
+nodes from the pool with its table, plus those its messages carry until they are received.
 
 *Amended in Phase 2.3.3 (PR #181).* `release` first kept a node with children as an
 **unheld interior node**. Nothing could name such a node: only its holder could revoke it,
@@ -342,7 +344,7 @@ only affect the caller's own slot.
 - **Tree exhaustion is shared between processes.** One process deriving 4000 capabilities
   could starve the others. *Mitigation:* each table already caps a process at 255, and
   since every live node is held (the 2.3.3 amendment), that cap bounds its share of the
-  pool. A per-process node quota or a larger tree can follow when there are untrusted
+  pool, apart from the few that messages carry (ADR-0015). A per-process node quota or a larger tree can follow when there are untrusted
   workloads (Phase 4 resource groups).
 
 ### Implementation Notes

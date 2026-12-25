@@ -121,7 +121,7 @@ impl Slot {
 ///
 /// # Construction
 ///
-/// The table is 8 KiB, too large to build on a kernel stack. It is
+/// The table is 12 KiB, too large to build on a kernel stack. It is
 /// `#[repr(transparent)]` over `[Slot; CAP_TABLE_SLOTS]`: memory holding
 /// `Slot::initial(i)` at every element `i` is a valid, fresh table. The
 /// kernel builds it that way in heap memory and checks the result with
@@ -311,11 +311,11 @@ mod tests {
     }
 
     #[test]
-    fn size_is_eight_kib() {
-        assert_eq!(core::mem::size_of::<Slot>(), 32);
+    fn size_is_twelve_kib() {
+        assert_eq!(core::mem::size_of::<Slot>(), 48);
         assert_eq!(
             core::mem::size_of::<CapabilityTable>(),
-            32 * CAP_TABLE_SLOTS
+            48 * CAP_TABLE_SLOTS
         );
     }
 

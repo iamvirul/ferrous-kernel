@@ -2,6 +2,8 @@
 
 use core::mem::{offset_of, size_of};
 
+use ferrous_cap::Rights;
+
 use crate::{BufferMode, BUFFER_PAGE_SIZE};
 
 /// Bytes a [`Message`] takes in user memory.
@@ -47,8 +49,9 @@ impl BufferRef {
 pub struct Message {
     /// Chosen by the protocol, for example a request number.
     pub label: u64,
-    /// Identifies the sender to the receiver. Set by the kernel (Phase
-    /// 2.4.4); senders pass 0.
+    /// The badge of the endpoint capability it was sent with, so that the
+    /// receiver can tell its clients apart. Set by the kernel (ADR-0015 §1);
+    /// senders pass 0. 0 means not identified.
     pub badge: u64,
     /// Must be 0. Held for the Phase 3 trace id.
     pub reserved: u64,
@@ -58,11 +61,15 @@ pub struct Message {
     pub cap_count: u8,
     /// How `buffer` is sent: a [`BufferMode`] raw value. 0 without a buffer.
     pub buffer_mode: u8,
+    /// The [`Rights`] the receiver shall have, or got, for each capability in
+    /// `caps` (ADR-0015 §2).
+    pub cap_rights: [u8; MAX_MESSAGE_CAPS],
     /// Must be 0.
-    pub padding: [u8; 5],
+    pub padding: u8,
     /// Inline data.
     pub words: [u64; MAX_MESSAGE_WORDS],
-    /// Capability handles to transfer (from Phase 2.4.4).
+    /// Capabilities to copy to the receiver: handles of the sender, which
+    /// the kernel replaces with the receiver's (ADR-0015).
     pub caps: [u64; MAX_MESSAGE_CAPS],
     /// A buffer to send along (ADR-0014).
     pub buffer: BufferRef,
@@ -78,7 +85,8 @@ const _: () = {
     assert!(offset_of!(Message, word_count) == 24);
     assert!(offset_of!(Message, cap_count) == 25);
     assert!(offset_of!(Message, buffer_mode) == 26);
-    assert!(offset_of!(Message, padding) == 27);
+    assert!(offset_of!(Message, cap_rights) == 27);
+    assert!(offset_of!(Message, padding) == 31);
     assert!(offset_of!(Message, words) == 32);
     assert!(offset_of!(Message, caps) == 80);
     assert!(offset_of!(Message, buffer) == 112);
@@ -97,9 +105,11 @@ pub enum MessageError {
     TooManyCaps,
     /// `badge`, `reserved` or `padding` is not zero.
     ReservedNotZero,
-    /// A word or capability slot past its count is not zero. Rejecting it
-    /// keeps a sender from leaking stale data by accident.
+    /// A word, capability slot or rights byte past its count is not zero.
+    /// Rejecting it keeps a sender from leaking stale data by accident.
     UnusedNotZero,
+    /// A byte of `cap_rights` has bits that are not [`Rights`].
+    BadCapRights,
     /// The buffer has an offset, a length or a mode, but no handle.
     BufferWithoutHandle,
     /// `buffer_mode` is not a known [`BufferMode`].
@@ -123,7 +133,8 @@ impl Message {
             word_count: bytes[offset_of!(Message, word_count)],
             cap_count: bytes[offset_of!(Message, cap_count)],
             buffer_mode: bytes[offset_of!(Message, buffer_mode)],
-            padding: array_at(bytes, offset_of!(Message, padding)),
+            cap_rights: array_at(bytes, offset_of!(Message, cap_rights)),
+            padding: bytes[offset_of!(Message, padding)],
             words: core::array::from_fn(|i| u64_at(offset_of!(Message, words) + 8 * i)),
             caps: core::array::from_fn(|i| u64_at(offset_of!(Message, caps) + 8 * i)),
             buffer: BufferRef {
@@ -144,7 +155,8 @@ impl Message {
         put(offset_of!(Message, word_count), &[self.word_count]);
         put(offset_of!(Message, cap_count), &[self.cap_count]);
         put(offset_of!(Message, buffer_mode), &[self.buffer_mode]);
-        put(offset_of!(Message, padding), &self.padding);
+        put(offset_of!(Message, cap_rights), &self.cap_rights);
+        put(offset_of!(Message, padding), &[self.padding]);
         for (i, word) in self.words.iter().enumerate() {
             put(offset_of!(Message, words) + 8 * i, &word.to_le_bytes());
         }
@@ -179,12 +191,21 @@ impl Message {
         if caps > MAX_MESSAGE_CAPS {
             return Err(MessageError::TooManyCaps);
         }
-        if self.badge != 0 || self.reserved != 0 || self.padding != [0; 5] {
+        if self.badge != 0 || self.reserved != 0 || self.padding != 0 {
             return Err(MessageError::ReservedNotZero);
         }
-        if self.words[words..].iter().any(|w| *w != 0) || self.caps[caps..].iter().any(|c| *c != 0)
+        if self.words[words..].iter().any(|w| *w != 0)
+            || self.caps[caps..].iter().any(|c| *c != 0)
+            || self.cap_rights[caps..].iter().any(|r| *r != 0)
         {
             return Err(MessageError::UnusedNotZero);
+        }
+        if self
+            .cap_rights
+            .iter()
+            .any(|r| Rights::from_bits((*r).into()).is_err())
+        {
+            return Err(MessageError::BadCapRights);
         }
         if self.buffer.is_null() {
             if self.buffer != BufferRef::NULL || self.buffer_mode != 0 {
@@ -224,7 +245,7 @@ mod tests {
         assert_eq!(m.reserved, 0x1716_1514_1312_1110);
         assert_eq!((m.word_count, m.cap_count), (24, 25));
         assert_eq!(m.buffer_mode, 26);
-        assert_eq!(m.padding, [27, 28, 29, 30, 31]);
+        assert_eq!((m.cap_rights, m.padding), ([27, 28, 29, 30], 31));
         assert_eq!(m.words[0], 0x2726_2524_2322_2120);
         assert_eq!(m.words[5], 0x4f4e_4d4c_4b4a_4948);
         assert_eq!(m.caps[0], 0x5756_5554_5352_5150);
@@ -241,6 +262,7 @@ mod tests {
             cap_count: 4,
             words: [1, 2, 3, 4, 5, 6],
             caps: [0x1_0001; 4],
+            cap_rights: [0, 1, 0b1010, 0b1_1111],
             buffer: BufferRef {
                 handle: 0x1_0002,
                 offset: 0,
@@ -286,11 +308,14 @@ mod tests {
             .validate(),
             reserved
         );
-        for i in 0..5 {
-            let mut m = full();
-            m.padding[i] = 1;
-            assert_eq!(m.validate(), reserved, "padding {i}");
-        }
+        assert_eq!(
+            Message {
+                padding: 1,
+                ..full()
+            }
+            .validate(),
+            reserved
+        );
     }
 
     #[test]
@@ -312,6 +337,9 @@ mod tests {
                     ..Message::default()
                 };
                 m.caps[stale] = 9;
+                assert_eq!(m.validate(), Err(MessageError::UnusedNotZero));
+                m.caps[stale] = 0;
+                m.cap_rights[stale] = 1;
                 assert_eq!(m.validate(), Err(MessageError::UnusedNotZero));
             }
         }
@@ -340,6 +368,17 @@ mod tests {
                 ..Message::default()
             };
             assert_eq!(m.validate(), Err(MessageError::BufferWithoutHandle));
+        }
+    }
+
+    #[test]
+    fn unknown_rights_are_refused() {
+        for slot in 0..MAX_MESSAGE_CAPS {
+            for bit in 5..8 {
+                let mut m = full();
+                m.cap_rights[slot] |= 1 << bit;
+                assert_eq!(m.validate(), Err(MessageError::BadCapRights));
+            }
         }
     }
 

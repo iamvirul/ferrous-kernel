@@ -117,7 +117,9 @@ pub fn smoke_test() {
             | CapError::EmptySlot
             | CapError::StaleHandle
             | CapError::Revoked => SyscallError::BadHandle,
-            CapError::WrongType | CapError::InsufficientRights => SyscallError::Access,
+            CapError::WrongType | CapError::InsufficientRights | CapError::AlreadyBadged => {
+                SyscallError::Access
+            }
             CapError::InvalidRights => SyscallError::Invalid,
             CapError::TableFull | CapError::ReceiveQuotaFull => SyscallError::TooManyCaps,
             CapError::TreeFull => SyscallError::SystemCapsFull,

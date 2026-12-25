@@ -1897,6 +1897,11 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
             ferrous_kernel::ipc::buffer_smoke_test();
             serial_write_str("[OK] Message buffer smoke test complete\r\n");
 
+            // Phase 2.4.4 — capabilities in messages (ADR-0015).
+            serial_write_str("\r\n[...] IPC capability smoke test (Phase 2.4.4)\r\n");
+            ferrous_kernel::ipc::caps_smoke_test();
+            serial_write_str("[OK] IPC capability smoke test complete\r\n");
+
             // ---------------------------------------------------------------
             // Step 17: Kernel / User Mode Transition smoke test (Phase 2.1.4)
             //
@@ -2560,16 +2565,16 @@ global_asm!(
     "cmp rax, {einval}",
     "mov edi, 58",
     "jne 80f",
-    // 59. a well-formed message with a capability: not supported → -EINVAL
+    // 59. a capability that cannot be delegated cannot be sent → -EACCES
     "mov byte ptr [rsp + 25], 1",
-    "mov qword ptr [rsp + 80], {log_cap}",
+    "mov qword ptr [rsp + 80], {self_cap}",
     "mov eax, {ipc_send}",
     "mov edi, {echo}",
     "mov rsi, rsp",
     "syscall",
     "mov byte ptr [rsp + 25], 0",
     "mov qword ptr [rsp + 80], 0",
-    "cmp rax, {einval}",
+    "cmp rax, {eacces}",
     "mov edi, 59",
     "jne 80f",
     // 60. ipc_reply with no call to answer → -ESRCH
@@ -2670,7 +2675,7 @@ global_asm!(
     "mov dword ptr [rsp + 120], {buffer_max} - 8",
     "mov dword ptr [rsp + 124], 8",
     "mov eax, {ipc_call}",
-    "mov r10d, 2",
+    "mov r10d, 4",
     "mov edi, {echo}",
     "mov rsi, rsp",
     "lea rdx, [rsp + 128]",
@@ -2741,6 +2746,105 @@ global_asm!(
     "js 80f",
     "mov qword ptr [rsp + 112], 0",
     "mov qword ptr [rsp + 120], 0",
+    // Badges and capabilities in messages (ADR-0015).
+    // 82. derive_endpoint(echo, WRITE | GRANT, badge 0) → -EINVAL
+    "mov eax, {cap_derive_endpoint}",
+    "mov edi, {echo}",
+    "mov esi, {use_grant}",
+    "xor edx, edx",
+    "syscall",
+    "cmp rax, {einval}",
+    "mov edi, 82",
+    "jne 80f",
+    // 83. the same with a badge → handle. R14 holds it.
+    "mov eax, {cap_derive_endpoint}",
+    "mov edi, {echo}",
+    "mov esi, {use_grant}",
+    "mov edx, {badge}",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 83",
+    "js 80f",
+    "mov r14, rax",
+    // 84. it cannot be given another badge → -EACCES
+    "mov eax, {cap_derive_endpoint}",
+    "mov rdi, r14",
+    "mov esi, {use_}",
+    "mov edx, 1",
+    "syscall",
+    "cmp rax, {eacces}",
+    "mov edi, 84",
+    "jne 80f",
+    // 85. rights for a capability that is not there → -EINVAL
+    "mov byte ptr [rsp + 27], {use_grant}",
+    "mov eax, {ipc_send}",
+    "mov rdi, r14",
+    "mov rsi, rsp",
+    "syscall",
+    "cmp rax, {einval}",
+    "mov edi, 85",
+    "jne 80f",
+    // 86. ipc_call through it, lending the log capability → 0. The server
+    //     saw the badge and sent a capability back.
+    "mov byte ptr [rsp + 25], 1",
+    "mov qword ptr [rsp + 80], {log_cap}",
+    "mov eax, {ipc_call}",
+    "mov r10d, {accept_caps}",
+    "mov rdi, r14",
+    "mov rsi, rsp",
+    "lea rdx, [rsp + 128]",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 86",
+    "jnz 80f",
+    "cmp qword ptr [rsp + 176], {badge}",
+    "jne 80f",
+    "cmp byte ptr [rsp + 153], 1",
+    "jne 80f",
+    // 87. what came back is a log capability with WRITE only
+    "mov r15, [rsp + 208]",
+    "mov eax, {cap_info}",
+    "mov rdi, r15",
+    "syscall",
+    "mov rdx, {log_use_info}",
+    "cmp rax, rdx",
+    "mov edi, 87",
+    "jne 80f",
+    // 88. and it works, although the server has removed its own → 0
+    "mov eax, {log}",
+    "mov rdi, r15",
+    "lea rsi, [rip + __user_smoke_hello]",
+    "mov edx, offset __USER_SMOKE_HELLO_LEN",
+    "syscall",
+    "test rax, rax",
+    "mov edi, 88",
+    "jnz 80f",
+    // 89. the same call without accepting capabilities → 0, and none
+    "mov eax, {ipc_call}",
+    "xor r10d, r10d",
+    "mov rdi, r14",
+    "mov rsi, rsp",
+    "lea rdx, [rsp + 128]",
+    "syscall",
+    "movzx ecx, byte ptr [rsp + 153]",
+    "or rax, rcx",
+    "or rax, [rsp + 208]",
+    "mov edi, 89",
+    "jnz 80f",
+    // 90. once revoked, it sends nothing → -EBADF
+    "mov eax, {cap_revoke}",
+    "mov rdi, r14",
+    "syscall",
+    "mov eax, {ipc_send}",
+    "mov rdi, r14",
+    "mov rsi, rsp",
+    "syscall",
+    "cmp rax, {ebadf}",
+    "mov edi, 90",
+    "jne 80f",
+    "mov word ptr [rsp + 25], 0",
+    "mov byte ptr [rsp + 27], 0",
+    "mov qword ptr [rsp + 80], 0",
     // 63. a plain ipc_send → 0. The server then calls this program.
     "mov eax, {ipc_send}",
     "mov edi, {echo}",
@@ -2836,6 +2940,10 @@ global_asm!(
     buffer_address = const ferrous_syscall::SyscallNumber::BufferAddress as u64,
     buffer_release = const ferrous_syscall::SyscallNumber::BufferRelease as u64,
     accept_buffer = const ferrous_syscall::IPC_ACCEPT_BUFFER,
+    accept_caps = const ferrous_syscall::IPC_ACCEPT_CAPS,
+    cap_derive_endpoint = const ferrous_syscall::SyscallNumber::CapDeriveEndpoint as u64,
+    badge = const 0x0BAD_63E5u32,
+    log_use_info = const ferrous_syscall::pack_cap_info(9, 0b0010),
     buffer_max = const 65536u32,
     frames = const ferrous_syscall::INIT_FRAMES_HANDLE,
     unanswered = const ferrous_kernel::ipc::UNANSWERED_CALL,

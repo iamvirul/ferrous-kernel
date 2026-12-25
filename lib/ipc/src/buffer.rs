@@ -128,11 +128,6 @@ impl Custody {
         *self = Custody::Owned(owner);
         Some(owner)
     }
-
-    /// `true` while the kernel holds the buffer.
-    pub const fn is_in_transit(&self) -> bool {
-        matches!(self, Custody::InTransit { .. })
-    }
 }
 
 #[cfg(test)]
@@ -203,7 +198,7 @@ mod tests {
         assert_eq!(c.send(8), None);
         assert_eq!(c, Custody::Owned(A), "unchanged");
         assert_eq!(c.send(7), Some(A));
-        assert!(c.is_in_transit());
+        assert!(matches!(c, Custody::InTransit { from: Some(_) }));
         assert_eq!(c.owned_by(7), None, "not even the sender's any more");
         assert_eq!(c.send(7), None, "cannot be sent twice");
     }
@@ -226,6 +221,6 @@ mod tests {
         assert!(received.owned_by(8).is_some(), "still the receiver's");
         let mut copy = Custody::InTransit { from: None };
         assert_eq!(copy.give_back(), None);
-        assert!(copy.is_in_transit());
+        assert!(matches!(copy, Custody::InTransit { from: None }));
     }
 }

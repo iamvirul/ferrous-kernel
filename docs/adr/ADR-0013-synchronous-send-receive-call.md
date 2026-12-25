@@ -135,7 +135,8 @@ reply too early.
 | 14 | `sys_ipc_reply` | `message: *const` | a pending call (§3) |
 
 *Since [ADR-0014](ADR-0014-message-buffers.md), receive and call take a last argument `flags`, and
-messages may carry a buffer.*
+messages may carry a buffer. Since [ADR-0015](ADR-0015-ipc-capabilities.md), they may also carry
+capabilities.*
 
 All return `0` on success. Pointers name one 128-byte `Message` (ADR-0006 §3), with no
 alignment requirement.
@@ -159,7 +160,8 @@ without authority learns nothing about its other arguments (as in ADR-0012).
   waiting task's memory today; a future unmap syscall has to consider it.
 - **Capabilities are checked when the syscall starts,** as everywhere (ADR-0005 §7). Revoking one
   while its holder is blocked does not wake the holder; #83 decides what happens to messages in
-  flight.
+  flight. *Since [ADR-0015](ADR-0015-ipc-capabilities.md), a task that is queued with a revoked
+  capability is woken with `EBADF`. A call that was received is still answered.*
 - **`copy_to_user` is new.** It mirrors `copy_from_user`, and its page walk also requires
   `WRITABLE` at every level. The kernel writes on the user's behalf, so a read-only user page
   must be `EFAULT` whatever the kernel's own access would allow.

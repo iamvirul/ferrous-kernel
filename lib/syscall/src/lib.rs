@@ -84,11 +84,12 @@ pub enum SyscallNumber {
     /// (ADR-0013).
     IpcSend = 11,
     /// `sys_ipc_receive(endpoint, buffer, flags) -> 0`: blocks until a
-    /// message arrives (ADR-0013). `flags`: [`IPC_ACCEPT_BUFFER`].
+    /// message arrives (ADR-0013). `flags`: [`IPC_ACCEPT_BUFFER`],
+    /// [`IPC_ACCEPT_CAPS`].
     IpcReceive = 12,
     /// `sys_ipc_call(endpoint, message, reply, flags) -> 0`: sends, then
     /// blocks until the answer arrives (ADR-0013). `flags`:
-    /// [`IPC_ACCEPT_BUFFER`].
+    /// [`IPC_ACCEPT_BUFFER`], [`IPC_ACCEPT_CAPS`].
     IpcCall = 13,
     /// `sys_ipc_reply(message) -> 0`: answers the call received last
     /// (ADR-0013).
@@ -100,11 +101,17 @@ pub enum SyscallNumber {
     BufferAddress = 16,
     /// `sys_buffer_release(handle) -> 0`: unmap and free it (ADR-0014).
     BufferRelease = 17,
+    /// `sys_cap_derive_endpoint(endpoint, rights, badge) -> new handle`: a
+    /// send with it shows `badge` to the receiver (ADR-0015).
+    CapDeriveEndpoint = 18,
 }
 
 /// Flag for `sys_ipc_receive` and `sys_ipc_call`: take a buffer that comes
 /// with the message. Without it, such a buffer is freed (ADR-0014 §4).
-pub const IPC_ACCEPT_BUFFER: u64 = 1;
+pub const IPC_ACCEPT_BUFFER: u64 = 1 << 0;
+/// Flag for `sys_ipc_receive` and `sys_ipc_call`: take capabilities that come
+/// with the message. Without it, they are dropped (ADR-0015 §4).
+pub const IPC_ACCEPT_CAPS: u64 = 1 << 1;
 
 impl SyscallNumber {
     /// The raw number placed in RAX to invoke this syscall.
@@ -135,6 +142,7 @@ impl TryFrom<u64> for SyscallNumber {
             15 => Ok(Self::BufferCreate),
             16 => Ok(Self::BufferAddress),
             17 => Ok(Self::BufferRelease),
+            18 => Ok(Self::CapDeriveEndpoint),
             _ => Err(SyscallError::NoSys),
         }
     }
@@ -453,6 +461,10 @@ mod tests {
             SyscallNumber::try_from(17),
             Ok(SyscallNumber::BufferRelease)
         );
+        assert_eq!(
+            SyscallNumber::try_from(18),
+            Ok(SyscallNumber::CapDeriveEndpoint)
+        );
     }
 
     #[test]
@@ -475,6 +487,7 @@ mod tests {
             SyscallNumber::BufferCreate,
             SyscallNumber::BufferAddress,
             SyscallNumber::BufferRelease,
+            SyscallNumber::CapDeriveEndpoint,
         ] {
             assert_eq!(SyscallNumber::try_from(nr.as_u64()), Ok(nr));
         }
@@ -487,7 +500,7 @@ mod tests {
 
     #[test]
     fn unknown_numbers_return_enosys() {
-        for raw in [18, 0xFFFF, u64::MAX] {
+        for raw in [19, 0xFFFF, u64::MAX] {
             assert_eq!(SyscallNumber::try_from(raw), Err(SyscallError::NoSys));
         }
     }

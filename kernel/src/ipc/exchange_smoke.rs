@@ -28,15 +28,16 @@ use super::buffer::buffer_count;
 use super::buffer_smoke::Party;
 use super::{
     call, close, create_endpoint, current_slot, endpoint_count, receive, receive_with, reply, send,
-    wait, BufferRef, Endpoint, IpcError, IpcState, Message, Outcome, IPC,
+    wait, Accept, BufferRef, Endpoint, IpcError, IpcState, Message, Outcome, IPC,
 };
 use crate::arch::x86_64::cpu::disable_interrupts;
-use crate::cap::{CapHandle, CapabilitySpace, ObjectId, ObjectRef};
+use crate::cap::{CapHandle, CapabilitySpace, ObjectId, ObjectRef, Rights};
 use crate::sched::scheduler::{
     context_switch_count, cpu_ticks, exit_current, spawn, task_state, yield_now, KernelStack,
     TIME_SLICE_TICKS,
 };
 use crate::sync::IrqSpinLock;
+use crate::syscall::cap::sys_cap_remove;
 use crate::syscall::ipc::{sys_buffer_address, sys_buffer_create, sys_buffer_release};
 use crate::task::{registry, TaskId, TaskState};
 
@@ -246,11 +247,15 @@ fn unlucky_receiver() -> ! {
         let IpcState {
             endpoints,
             exchange,
+            ..
         } = &mut *ipc;
         let endpoint = endpoints.get_mut(endpoint(0)).expect("still open");
         exchange.receive(endpoint, me).expect("still open")
     };
-    assert_eq!(received.message, None, "boot sends only once we are queued");
+    assert!(
+        received.message.is_none(),
+        "boot sends only once we are queued"
+    );
     // Outlast the current tick several times over, so its interrupt is
     // certainly waiting for this scope to end. The same work as above keeps
     // the count meaningful. The clock stands still meanwhile.
@@ -258,8 +263,10 @@ fn unlucky_receiver() -> ! {
         core::hint::black_box(ticks());
     }
 
-    let outcome = wait(me, scope);
-    assert_eq!(outcome, Outcome::Message(message(6)));
+    let Outcome::Message(envelope) = wait(me, scope) else {
+        panic!("no message");
+    };
+    assert_eq!(envelope.open(Accept::NOTHING, || true), Ok(message(6)));
     LAST_LABEL.store(6, Ordering::Release);
     exit_current()
 }
@@ -356,10 +363,11 @@ static ECHO: IrqSpinLock<Option<(Party, u64)>> = IrqSpinLock::new(None);
 /// return that process's handle to it. The server is a process with its own
 /// address space.
 ///
-/// It answers each call with the label plus one, the first word doubled, and
-/// in the second word how many messages it has received. If a buffer came
-/// with the call, the answer carries a new one, holding the first 8 bytes of
-/// the range plus one. A plain send makes it call that process back once
+/// It answers each call with the label plus one, the first word doubled, in
+/// the second word how many messages it has received, and in the third the
+/// caller's badge. If a buffer came with the call, the answer carries a new
+/// one, holding the first 8 bytes of the range plus one. Capabilities are
+/// returned with `WRITE` only. A plain send makes it call that process back once
 /// (see [`call_exiting_process`]). It ends when the endpoint closes.
 ///
 /// # Panics
@@ -383,17 +391,26 @@ fn echo() -> ! {
     let (party, frames) = ECHO.lock().take().expect("set before the task started");
     party.enter();
     let mut received = 0;
-    while let Ok(mut request) = receive_with(endpoint(0), true, || true) {
+    while let Ok(mut request) = receive_with(endpoint(0), Accept::EVERYTHING, || true) {
         received += 1;
         // Wrapping: ring 3 chooses these values.
         request.label = request.label.wrapping_add(1);
-        request.word_count = 2;
+        request.word_count = 3;
         request.words[0] = request.words[0].wrapping_mul(2);
         request.words[1] = received;
+        request.words[2] = request.badge;
+        let borrowed = request.caps;
+        for rights in request.cap_rights.iter_mut().filter(|r| **r != 0) {
+            *rights = Rights::WRITE.bits() as u8;
+        }
         if !request.buffer.is_null() {
             request.buffer = answer_buffer(request.buffer, frames);
         }
-        if reply(&request) == Err(IpcError::NoCaller) {
+        let answered = reply(&request);
+        for handle in borrowed.into_iter().filter(|handle| *handle != 0) {
+            sys_cap_remove(handle).expect("the server's own copy");
+        }
+        if answered == Err(IpcError::NoCaller) {
             // A plain send tells the server to turn round and call back.
             call_exiting_process();
         }

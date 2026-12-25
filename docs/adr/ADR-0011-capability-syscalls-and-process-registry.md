@@ -165,7 +165,7 @@ Phase 2 therefore **bounds unsolicited delegation** instead of trusting it:
   a channel it chose to read: IPC transfer reports the new handles in the received message.
   Until then, the only cross-process delegation is the boot self-test, which passes handles
   out of band. A received capability the target never learns of costs at most quota space,
-  and the delegator can revoke it.
+  and the delegator can revoke it. *Done in [ADR-0015](ADR-0015-ipc-capabilities.md).*
 
 The full fix comes once processes are capability-addressable objects: delegation will
 require a `Process` capability for the target, with `WRITE` meaning "may receive
@@ -428,7 +428,7 @@ denial counters.
   - `ferrous-syscall`: numbers 4–8; `ESRCH`/`EBADF`/`EACCES`/`ENFILE`/`EMFILE`;
     `decode_rights_arg`; `pack_cap_info`.
   - `ferrous-cap`: received entries, `RECEIVED_LIMIT` and `CapError::ReceiveQuotaFull`.
-    Slots grow to 32 bytes, so a table is 8 KiB.
+    Slots grow to 32 bytes, so a table is 8 KiB (48 bytes and 12 KiB since ADR-0015).
   - `kernel/src/task/registry.rs`.
   - `scheduler::{set_owner, current_owner}`, with an atomic TCB owner.
   - `kernel/src/syscall/cap.rs`.

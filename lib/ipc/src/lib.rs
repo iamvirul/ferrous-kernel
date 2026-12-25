@@ -1,5 +1,5 @@
 //! `ferrous-ipc`: IPC data structures for Ferrous (ADR-0006, ADR-0013,
-//! ADR-0014).
+//! ADR-0014, ADR-0015).
 //!
 //! Pure, `no_std`, `unsafe`-free, and host-testable. The kernel holds the
 //! endpoints in an object table behind a lock, and turns the decisions made
@@ -39,7 +39,7 @@ pub use buffer::{
 };
 pub use channel::{Channel, ChannelSide};
 pub use endpoint::{Action, Endpoint, EndpointError, EndpointState, WaitQueue};
-pub use exchange::{Exchange, NoCaller, Outcome, Received, Sent};
+pub use exchange::{Ended, Exchange, Outcome, Received, Sent};
 pub use message::{
     BufferRef, Message, MessageError, MAX_MESSAGE_CAPS, MAX_MESSAGE_WORDS, MESSAGE_SIZE,
 };

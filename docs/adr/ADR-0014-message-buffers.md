@@ -432,7 +432,7 @@ and call).
   - `kernel/src/syscall/`: numbers 15–17, and `flags` on receive and call.
 
   Validated in QEMU in debug and release builds by boot checks 30.1–30.6 and ring-3 checks
-  71–81. All 30 mutants tried are caught. One, a copy that runs past a page boundary into the
+  71–81. All 32 mutants tried are caught. One, a copy that runs past a page boundary into the
   next physical frame, survived until 30.3 scattered the frames of the buffer.
 
   Not exercised by any test: running out of physical memory partway through creating or

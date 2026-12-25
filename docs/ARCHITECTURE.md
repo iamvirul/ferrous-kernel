@@ -131,6 +131,7 @@ The privileged kernel core consists of six major subsystems:
 **Core Abstractions**:
 - `Endpoint` — a FIFO of tasks blocked sending or receiving; senders block until a receiver takes the message, so it holds no messages. States Open, Waiting and Closed. The kernel keeps up to 128 in a generation-checked `ObjectTable` (`lib/ipc`, `kernel/src/ipc/`, Phase 2.4.1, ADR-0006)
 - `Message` — fixed 128-byte `repr(C)` ABI type: label, kernel-set badge, six words, four capability slots and one buffer reference (`lib/ipc`, ADR-0006)
+- Badges — a number that a server puts in the endpoint capability it gives a client. The kernel stamps it on every message sent with that capability, so the server knows which client it came from (`lib/cap`, Phase 2.4.4, ADR-0015)
 - `Channel` — two endpoints, one per direction, that close together (`lib/ipc`, ADR-0006)
 - `Exchange` — one message slot per task, how each wait ended, and which caller each task must answer. A server that receives again or ends without answering lets its caller go with `EPIPE` (`lib/ipc`, Phase 2.4.2, ADR-0013)
 - Message buffers — up to 64 KiB, one owner at a time. Sending one unmaps it from the sender and maps it read-only in the receiver, at the same address, without copying. Under a page, the sender may ask for a copy and keep its own. Receivers opt in. 64 buffers in a reserved window with guard pages (`lib/ipc/src/buffer.rs`, `kernel/src/ipc/buffer.rs`, Phase 2.4.3, ADR-0014)
@@ -138,7 +139,8 @@ The privileged kernel core consists of six major subsystems:
 
 **Message Passing Model**:
 - Send/receive operations require endpoint capabilities
-- Messages can carry capability transfers
+- Messages can carry up to four capabilities, copied with the rights the sender chooses. Receivers opt in, and get all or none. The message holds them on the way, so they do not depend on the sender, and revocation reaches them
+- Revoking an endpoint capability ends the wait of every task queued with it
 - Send, receive and call block (implemented); a task queues and blocks in one interrupt-disabled scope, so its wake-up cannot be lost
 - Non-blocking variants and timeouts are not implemented
 

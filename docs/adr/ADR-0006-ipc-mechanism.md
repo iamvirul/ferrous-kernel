@@ -122,7 +122,8 @@ pub struct Message {
     pub word_count: u8,       //  24: 0..=6
     pub cap_count: u8,        //  25: 0..=4
     pub buffer_mode: u8,      //  26: 0 move, 1 copy; 0 without a buffer (padding until ADR-0014)
-    pub _pad: [u8; 5],        //  27: must be 0
+    pub cap_rights: [u8; 4],  //  27: rights for each of `caps` (padding until ADR-0015)
+    pub _pad: u8,             //  31: must be 0
     pub words: [u64; 6],      //  32: inline data, 48 bytes
     pub caps: [u64; 4],       //  80: capability handles
     pub buffer: BufferRef,    // 112: { handle: u64, offset: u32, len: u32 }
@@ -133,13 +134,14 @@ pub struct Message {
 - **`validate()` rejects, never repairs,** as in ADR-0011. An over-long count, a non-zero
   `badge`, `reserved` or padding byte, or a non-zero word or capability slot beyond its count
   is `EINVAL`. The last rule keeps a sender from leaking stale data by accident. The rules for
-  `buffer_mode` and `buffer` are in ADR-0014.
+  `buffer_mode` and `buffer` are in ADR-0014, those for `caps` and `cap_rights` in ADR-0015.
 - **`badge`** will tell a receiver who sent the message, in a way the sender cannot forge. It
   is in the layout now because adding it later would break the ABI. #83 decides its value; it
-  is 0 until then.
+  is 0 until then. *It is the badge of the capability used
+  ([ADR-0015](ADR-0015-ipc-capabilities.md)).*
 - **`caps` and `buffer`** are laid out now and used later. Until #83 and #82, a send must
   reject a message with `cap_count > 0` or a non-null `buffer`, so that no program comes to
-  rely on them being ignored.
+  rely on them being ignored. *Both work since ADR-0014 and ADR-0015.*
 - **48 inline bytes, not 256.** Rendezvous copies every message through the kernel twice, and
   #82 gives larger payloads their own path. Most requests are an operation and a few
   arguments.
@@ -220,7 +222,8 @@ same `EPIPE`, so callers do not have to handle a race.
   reused. Otherwise a later match would wake a stranger.
 - **#83: message capabilities** are resolved while the sender is still blocked, so its table is
   alive. A capability revoked in the meantime must fail the transfer, not vanish silently.
-  *([ADR-0015](ADR-0015-ipc-capabilities.md) proposes to resolve them when the message is sent.)*
+  *([ADR-0015](ADR-0015-ipc-capabilities.md) resolves them when the message is sent, and delivers one
+  that was revoked since: its first use fails.)*
 
 ---
 

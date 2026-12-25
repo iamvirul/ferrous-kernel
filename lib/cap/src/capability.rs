@@ -1,14 +1,19 @@
-//! [`Capability`]: the kernel-only capability value (ADR-0005 §3).
+//! [`Capability`]: the kernel-only capability value (ADR-0005 §3, badges
+//! ADR-0015 §1).
+
+use core::num::NonZeroU64;
 
 use crate::{CapError, ObjectRef, ObjectType, Rights};
 
-/// A typed object reference plus rights. `Copy`, pointer-free, no `Drop`,
-/// at most 16 bytes.
+/// A typed object reference plus rights, and for endpoints a badge. `Copy`,
+/// pointer-free, no `Drop`, at most 24 bytes.
 ///
 /// Fields are private and there is no conversion from raw bits, so the only
 /// way to obtain one is [`Capability::new`] (minting, on object-creation
-/// paths) or copying one out of a [`CapabilityTable`]. Derivation metadata
-/// lives in the table slot, never in the value.
+/// paths), deriving one with [`child`](Self::child) or
+/// [`badged_child`](Self::badged_child), or copying one out of a
+/// [`CapabilityTable`]. Derivation metadata lives in the table slot, never in
+/// the value.
 ///
 /// There is no null capability: "no capability" is the empty slot 0.
 ///
@@ -17,11 +22,12 @@ use crate::{CapError, ObjectRef, ObjectType, Rights};
 pub struct Capability {
     object: ObjectRef,
     rights: Rights,
+    badge: Option<NonZeroU64>,
 }
 
 // ADR-0005 §3: a capability is a small value, and `Option<Capability>` (a
 // table slot's contents) costs nothing extra thanks to the enum tag's niche.
-const _: () = assert!(core::mem::size_of::<Capability>() <= 16);
+const _: () = assert!(core::mem::size_of::<Capability>() <= 24);
 const _: () =
     assert!(core::mem::size_of::<Option<Capability>>() == core::mem::size_of::<Capability>());
 
@@ -40,7 +46,53 @@ impl Capability {
         if !object.object_type().valid_rights().contains(rights) {
             return Err(CapError::InvalidRights);
         }
-        Ok(Self { object, rights })
+        Ok(Self {
+            object,
+            rights,
+            badge: None,
+        })
+    }
+
+    /// The capability a holder of this one may derive with `rights`. It
+    /// keeps the badge, so whoever it is passed to stays recognisable.
+    ///
+    /// # Errors
+    ///
+    /// [`CapError::InsufficientRights`] if `rights ⊄` its own.
+    pub const fn child(&self, rights: Rights) -> Result<Self, CapError> {
+        if !self.rights.contains(rights) {
+            return Err(CapError::InsufficientRights);
+        }
+        Ok(Self { rights, ..*self })
+    }
+
+    /// [`child`](Self::child) with `badge`, which the kernel will put on
+    /// every message sent through it.
+    ///
+    /// Only who may receive from an endpoint may name its senders: a client
+    /// that could badge its own capability could pose as another. A badge is
+    /// set once.
+    ///
+    /// # Errors
+    ///
+    /// - [`CapError::WrongType`] if this is not an endpoint capability.
+    /// - [`CapError::InsufficientRights`] without [`Rights::READ`], or if
+    ///   `rights ⊄` its own.
+    /// - [`CapError::AlreadyBadged`].
+    pub const fn badged_child(&self, rights: Rights, badge: NonZeroU64) -> Result<Self, CapError> {
+        if let Err(error) = self.require(ObjectType::Endpoint, Rights::READ) {
+            return Err(error);
+        }
+        if self.badge.is_some() {
+            return Err(CapError::AlreadyBadged);
+        }
+        match self.child(rights) {
+            Ok(child) => Ok(Self {
+                badge: Some(badge),
+                ..child
+            }),
+            Err(error) => Err(error),
+        }
     }
 
     /// The object this capability names.
@@ -56,6 +108,14 @@ impl Capability {
     /// The rights this capability carries.
     pub const fn rights(&self) -> Rights {
         self.rights
+    }
+
+    /// The badge, or 0 if it has none.
+    pub const fn badge(&self) -> u64 {
+        match self.badge {
+            Some(badge) => badge.get(),
+            None => 0,
+        }
     }
 
     /// Authorize an operation that needs an object of type `expected` and
@@ -82,6 +142,8 @@ impl Capability {
 
 #[cfg(test)]
 mod tests {
+    use core::num::NonZeroU64;
+
     use super::Capability;
     use crate::{CapError, ObjectId, ObjectRef, ObjectType, Rights};
 
@@ -109,6 +171,62 @@ mod tests {
         assert_eq!(
             Capability::new(ObjectRef::Task(ObjectId::new(0, 1)), Rights::ALL),
             Err(CapError::InvalidRights)
+        );
+    }
+
+    const SEVEN: NonZeroU64 = NonZeroU64::new(7).unwrap();
+    const SEND: Rights = Rights::WRITE;
+
+    #[test]
+    fn a_child_never_has_more_rights() {
+        let cap = Capability::new(EP, Rights::READ | SEND).unwrap();
+        for rights in [Rights::NONE, SEND, Rights::READ | SEND] {
+            let child = cap.child(rights).unwrap();
+            assert_eq!((child.object(), child.rights()), (EP, rights));
+            assert_eq!(child.badge(), 0);
+        }
+        for rights in [Rights::GRANT, SEND | Rights::GRANT, Rights::ALL] {
+            assert_eq!(cap.child(rights), Err(CapError::InsufficientRights));
+        }
+    }
+
+    #[test]
+    fn every_copy_keeps_the_badge() {
+        let cap = Capability::new(EP, Rights::READ | SEND | Rights::GRANT).unwrap();
+        let client = cap.badged_child(SEND | Rights::GRANT, SEVEN).unwrap();
+        assert_eq!((client.badge(), client.object()), (7, EP));
+        assert_eq!(client.rights(), SEND | Rights::GRANT);
+        let friend = client.child(SEND).unwrap();
+        assert_eq!((friend.badge(), friend.rights()), (7, SEND));
+        assert_eq!(cap.badge(), 0, "the source is unchanged");
+    }
+
+    #[test]
+    fn a_badge_is_set_once() {
+        let cap = Capability::new(EP, Rights::READ | SEND).unwrap();
+        let badged = cap.badged_child(Rights::READ | SEND, SEVEN).unwrap();
+        for badge in [SEVEN, NonZeroU64::MAX] {
+            let again = badged.badged_child(SEND, badge);
+            assert_eq!(again, Err(CapError::AlreadyBadged));
+        }
+    }
+
+    #[test]
+    fn only_a_receiver_can_set_a_badge() {
+        let sender = Capability::new(EP, SEND | Rights::GRANT | Rights::CONTROL).unwrap();
+        let refused = Err(CapError::InsufficientRights);
+        assert_eq!(sender.badged_child(SEND, SEVEN), refused);
+        let receiver = Capability::new(EP, Rights::READ).unwrap();
+        assert_eq!(receiver.badged_child(SEND, SEVEN), refused, "escalation");
+        assert_eq!(
+            receiver.badged_child(Rights::READ, SEVEN).unwrap().badge(),
+            7
+        );
+        let process = ObjectRef::Process(ObjectId::new(1, 1));
+        let process = Capability::new(process, Rights::READ).unwrap();
+        assert_eq!(
+            process.badged_child(Rights::READ, SEVEN),
+            Err(CapError::WrongType)
         );
     }
 

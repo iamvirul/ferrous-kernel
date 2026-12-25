@@ -12,10 +12,13 @@
 > - a message is a fixed 128 bytes with 48 inline bytes, not 256;
 > - `call` sends and waits for the answer, which the server gives with `reply`;
 > - a payload beyond the inline bytes travels in a message buffer of up to 64 KiB, which *moves* to
->   the receiver and is never shared ([ADR-0014](adr/ADR-0014-message-buffers.md)).
+>   the receiver and is never shared ([ADR-0014](adr/ADR-0014-message-buffers.md));
+> - capabilities in a message are copied, not moved, with rights the sender chooses; the receiver
+>   opts in, and a badge tells it which client sent the message
+>   ([ADR-0015](adr/ADR-0015-ipc-capabilities.md)).
 >
-> Endpoints, send, receive, call, reply and buffers are implemented (Phases 2.4.1–2.4.3).
-> Capabilities in messages (2.4.4), timeouts and non-blocking variants are not.
+> Endpoints, send, receive, call, reply, buffers and capabilities in messages are implemented
+> (Phases 2.4.1–2.4.4). Timeouts and non-blocking variants are not.
 
 ---
 
@@ -308,6 +311,9 @@ fn create_endpoint() -> Result<CapabilitySlot, IpcError>
 ## Capability Transfer
 
 ### Transferring Capabilities via Messages
+
+> **Superseded by [ADR-0015](adr/ADR-0015-ipc-capabilities.md):** the sender keeps its capability, and
+> the receiver gets a copy that the sender can revoke.
 
 Messages can carry capabilities that are transferred to the receiver.
 
