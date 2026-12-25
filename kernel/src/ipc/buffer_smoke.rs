@@ -43,7 +43,7 @@ use crate::sched::scheduler::{
     KernelStack,
 };
 use crate::sync::IrqSpinLock;
-use crate::syscall::cap::{sys_cap_delegate, sys_cap_derive, sys_cap_info, sys_cap_revoke};
+use crate::syscall::cap::{errno, sys_cap_delegate, sys_cap_derive, sys_cap_info, sys_cap_revoke};
 use crate::syscall::ipc::{sys_buffer_address, sys_buffer_create, sys_buffer_release};
 use crate::task::{registry, Process, ProcessId, TaskId, TaskState};
 
@@ -198,7 +198,10 @@ fn moving(frames: u64, client: &Party, server: &Party) {
             assert_eq!(sys_cap_derive(old, read), Err(SyscallError::BadHandle));
             for mode in [BufferMode::MOVE, BufferMode::COPY] {
                 let resent = send(endpoint(), &carrying(old, 0, 8, mode));
-                assert!(matches!(resent, Err(IpcError::Capability(_))));
+                let Err(IpcError::Capability(error)) = resent else {
+                    panic!("a stale handle was sent: {resent:?}");
+                };
+                assert_eq!(errno(error), SyscallError::BadHandle);
             }
         }
         assert!(!is_mapped(at), "the sender can no longer reach it");
@@ -247,6 +250,11 @@ fn copying(client: &Party, server: &Party) {
     let past_the_end = carrying(handle, 8000, 200, BufferMode::COPY);
     let refused = send(endpoint(), &past_the_end);
     assert_eq!(refused, Err(BufferError::BadRange.into()));
+    let task = start(checking_server);
+    let largest = carrying(handle, 0, PAGE - 1, BufferMode::COPY);
+    let answer = call_with(endpoint(), &largest, false, || true).expect("answer");
+    assert_eq!(answer.words[0], sum_of(0, PAGE - 1), "the largest copy");
+    wait_for(task, TaskState::Exiting);
     // A system call would have rejected these; a kernel task's are not checked.
     for len in [PAGE, PAGE + 1, 2 * PAGE] {
         let refused = send(endpoint(), &carrying(handle, 0, len, BufferMode::COPY));

@@ -22,7 +22,7 @@
 //! The buffer lock is taken with no other lock held, and released before a
 //! capability space or the registry is used.
 
-use ferrous_cap::{ObjectTable, ObjectTableFull};
+use ferrous_cap::ObjectTable;
 use ferrous_ipc::{
     buffer_address, buffer_pages, BufferMode, BufferOwner, BufferRef, Custody, BUFFER_PAGE_SIZE,
     MAX_BUFFERS, MAX_BUFFER_PAGES,
@@ -56,12 +56,6 @@ pub enum BufferError {
     TableFull,
     /// The receiver can no longer take the message.
     ReceiverGone,
-}
-
-impl From<ObjectTableFull> for BufferError {
-    fn from(_: ObjectTableFull) -> Self {
-        BufferError::TableFull
-    }
 }
 
 struct Buffer {
@@ -326,7 +320,8 @@ fn insert_new(
     custody: Custody,
     authority: NodeId,
 ) -> Result<ObjectId, BufferError> {
-    if table.len() == MAX_BUFFERS {
+    // Before allocating, so that no frame is lost on a full table.
+    if table.is_full() {
         return Err(BufferError::TableFull);
     }
     // Placeholders past `pages` are never used.
@@ -356,7 +351,7 @@ fn insert_new(
         custody,
         authority,
     };
-    table.insert(buffer).map_err(BufferError::from)
+    Ok(table.insert(buffer).expect("a slot was free above"))
 }
 
 /// Copy `range` of buffer `source` to the start of a new one-page buffer that

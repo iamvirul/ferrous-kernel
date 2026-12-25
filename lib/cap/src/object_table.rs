@@ -31,6 +31,12 @@ pub struct ObjectTable<T, const N: usize> {
     slots: [ObjectSlot<T>; N],
 }
 
+impl<T> ObjectSlot<T> {
+    fn is_free(&self) -> bool {
+        self.object.is_none() && self.generation != RETIRED_GENERATION
+    }
+}
+
 impl<T, const N: usize> ObjectTable<T, N> {
     /// An empty table. `const` so it can initialise a `static`.
     pub const fn new() -> Self {
@@ -55,7 +61,7 @@ impl<T, const N: usize> ObjectTable<T, N> {
             .slots
             .iter_mut()
             .enumerate()
-            .find(|(_, s)| s.object.is_none() && s.generation != RETIRED_GENERATION)
+            .find(|(_, s)| s.is_free())
             .ok_or(ObjectTableFull)?;
         slot.object = Some(object);
         // `index < N <= u32::MAX` (asserted in `new`).
@@ -114,6 +120,12 @@ impl<T, const N: usize> ObjectTable<T, N> {
         })
     }
 
+    /// Whether [`insert`](Self::insert) would fail. Not the same as `len()`
+    /// being `N`: a retired slot holds nothing and is not free either.
+    pub fn is_full(&self) -> bool {
+        !self.slots.iter().any(ObjectSlot::is_free)
+    }
+
     /// Number of objects in the table. O(N).
     pub fn len(&self) -> usize {
         self.iter().count()
@@ -133,7 +145,7 @@ impl<T, const N: usize> Default for ObjectTable<T, N> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ObjectTable, ObjectTableFull};
+    use super::{ObjectTable, ObjectTableFull, RETIRED_GENERATION};
     use crate::{CapError, ObjectId};
 
     #[test]
@@ -172,6 +184,19 @@ mod tests {
         assert_eq!((t.get(a), t.get(b)), (Ok(&1), Ok(&2)));
         t.remove(a).unwrap();
         assert!(t.insert(3).is_ok());
+    }
+
+    #[test]
+    fn is_full_when_insert_would_fail() {
+        let mut t = ObjectTable::<u8, 2>::new();
+        assert!(!t.is_full());
+        t.slots[0].generation = RETIRED_GENERATION;
+        assert!(!t.is_full());
+        let id = t.insert(1).unwrap();
+        assert!(t.is_full(), "one slot in use, one retired: len() is 1");
+        assert_eq!(t.insert(2), Err(ObjectTableFull));
+        t.remove(id).unwrap();
+        assert!(!t.is_full());
     }
 
     #[test]
