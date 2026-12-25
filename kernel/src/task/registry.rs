@@ -24,12 +24,15 @@
 //!   mid-operation stays alive until that operation's `Arc` is dropped.
 
 use alloc::sync::Arc;
+use core::alloc::Layout;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use ferrous_syscall::{INIT_ENDPOINTS_HANDLE, INIT_FRAMES_HANDLE, INIT_LOG_HANDLE, SELF_HANDLE};
 
 use super::{Process, ProcessCreateError, ProcessId, ProcessState};
+use crate::arch::x86_64::cpu::disable_interrupts;
 use crate::cap::{mint_into, CapHandle, Grant, ObjectRef, INIT_MANIFEST, SELF_RIGHTS};
+use crate::memory::heap;
 use crate::sync::IrqSpinLock;
 
 /// Most processes registered at once (matches the 64-slot task table).
@@ -186,13 +189,27 @@ pub fn create_init() -> Result<Arc<Process>, ProcessCreateError> {
 
 /// An unregistered process holding only the capability to itself.
 fn build(pid: ProcessId) -> Result<Arc<Process>, ProcessCreateError> {
-    let process = Arc::new(Process::new(pid)?);
+    let process = shared(Process::new(pid)?)?;
     let to_self = Grant {
         object: ObjectRef::Process(pid.object_id()),
         rights: SELF_RIGHTS,
     };
     grant_at(&process, to_self, SELF_HANDLE)?;
     Ok(process)
+}
+
+/// `Arc::new`, which panics if there is no memory, for when that must be an
+/// error: any program that may start others could bring it about.
+/// (`Arc::try_new` is not stable.)
+fn shared(process: Process) -> Result<Arc<Process>, ProcessCreateError> {
+    // Two counters come before the value in the allocation of an `Arc`.
+    let layout = Layout::new::<([usize; 2], Process)>();
+    // Off until it is made, so that nobody else takes the room.
+    let _interrupts_off = disable_interrupts();
+    if !heap::has_room(layout) {
+        return Err(ProcessCreateError::OutOfMemory);
+    }
+    Ok(Arc::new(process))
 }
 
 fn grant_manifest(process: &Process) -> Result<(), ProcessCreateError> {

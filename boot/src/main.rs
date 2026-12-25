@@ -35,7 +35,6 @@ use ferrous_core::{
 };
 
 use core::fmt::Write;
-use linked_list_allocator::LockedHeap;
 use uefi::boot::MemoryType;
 use uefi::prelude::*;
 
@@ -203,15 +202,15 @@ static mut PT_PD: RawPageTable = RawPageTable([0u64; 512]);
 //
 // A BSS-backed heap that replaces the UEFI global allocator after
 // `exit_boot_services()`.  The `uefi` crate's `global_allocator` feature is
-// removed from Cargo.toml; this `LockedHeap` is the one and only
+// removed from Cargo.toml; the kernel's heap is the one and only
 // `#[global_allocator]` for the binary.
 //
 // Layout:
 //   HEAP_STORAGE — 4 MiB, page-aligned, zero-initialised in BSS.
 //                  Backed by physical RAM but never touched by UEFI's own
 //                  allocator, so it remains valid after exit_boot_services().
-//   ALLOCATOR    — `LockedHeap::empty()` until `init_heap()` is called at
-//                  the top of `efi_main`, before any alloc operation.
+//   ALLOCATOR    — empty until `init_heap()` is called at the top of
+//                  `efi_main`, before any alloc operation.
 //
 // Why BSS and not a UEFI-allocated region?
 //   • Zero overhead in the binary image (BSS is not stored on disk).
@@ -234,8 +233,8 @@ const HEAP_SIZE: usize = 4 * 1024 * 1024;
 /// `repr(C, align(4096))` ensures the buffer is page-aligned so the allocator
 /// is compatible with any future page-granularity guard policy.
 ///
-/// SAFETY: written only by `linked_list_allocator::LockedHeap::init` (called
-/// once from `init_heap`) and thereafter managed exclusively by the allocator.
+/// SAFETY: written only by `heap::init` (called once from `init_heap`) and
+/// thereafter managed exclusively by the allocator.
 #[repr(C, align(4096))]
 struct HeapStorage([u8; HEAP_SIZE]);
 
@@ -244,11 +243,9 @@ static mut HEAP_STORAGE: HeapStorage = HeapStorage([0u8; HEAP_SIZE]);
 /// The global heap allocator.
 ///
 /// Starts empty; `init_heap()` must be called before the first allocation.
-/// `LockedHeap` uses a spin-lock internally, making it safe in a pre-SMP
-/// kernel where re-entrancy can only occur through interrupt handlers (which
-/// are disabled throughout Phase 1).
 #[global_allocator]
-static ALLOCATOR: LockedHeap = LockedHeap::empty();
+static ALLOCATOR: ferrous_kernel::memory::heap::KernelHeap =
+    ferrous_kernel::memory::heap::KernelHeap;
 
 /// Initialise the global heap allocator from the BSS-backed `HEAP_STORAGE`.
 ///
@@ -264,7 +261,7 @@ unsafe fn init_heap() {
     let heap_start = core::ptr::addr_of_mut!(HEAP_STORAGE) as *mut u8;
     // SAFETY: heap_start points to HEAP_SIZE bytes of writable, zero-
     // initialised BSS that no other code has accessed.  Called exactly once.
-    ALLOCATOR.lock().init(heap_start, HEAP_SIZE);
+    ferrous_kernel::memory::heap::init(heap_start, HEAP_SIZE);
 }
 
 /// Build the kernel page tables and return the physical address of the PML4.

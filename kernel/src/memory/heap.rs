@@ -1,31 +1,29 @@
 //! Kernel heap allocator (Phase 1.3.5).
 //!
-//! Provides [`KernelHeapAllocator`]: a `GlobalAlloc`-implementing wrapper
-//! around `linked_list_allocator::LockedHeap`.  In Phase 1 the heap is
-//! managed directly from the boot binary; this type is the canonical
-//! implementation for the standalone kernel binary introduced in Phase 2.
+//! [`KernelHeap`] is the binary's `#[global_allocator]`: a first-fit linked
+//! list (`linked_list_allocator`) over a buffer that the boot code provides.
 //!
-//! # Design
+//! # Interrupts
 //!
-//! - **Backing storage**: a BSS-resident `[u8; N]` buffer whose address is
-//!   passed to [`KernelHeapAllocator::init`] at boot time.  BSS costs nothing
-//!   in the binary image and is zero-initialised before the first instruction.
-//! - **Allocator algorithm**: first-fit linked list (`linked_list_allocator`).
-//!   Appropriate for Phase 1–2; replace with a slab allocator when SMP and
-//!   high-frequency small allocations make contention measurable.
-//! - **Thread safety**: `LockedHeap` uses a spin-lock.  Safe for Phase 1
-//!   (single-core, interrupts disabled during boot).  In Phase 3+ the lock
-//!   must not be held across interrupt handlers that may themselves allocate.
+//! The heap is behind an [`IrqSpinLock`]. A plain spinlock would deadlock: the
+//! timer could take the CPU from a kernel task in the middle of an allocation,
+//! and a system call that then allocates, with interrupts off, would wait
+//! forever for a lock whose holder cannot run.
+//!
+//! # Running out
+//!
+//! `Vec`, `Box` and `Arc` panic if there is no memory, which is right where the
+//! kernel cannot go on. Where a program can bring it about, it has to be an
+//! error: use `try_reserve_exact`, or ask [`has_room`] first.
 //!
 //! # Initialisation
 //!
 //! ```ignore
-//! // Declared in the kernel binary crate:
 //! #[global_allocator]
-//! static ALLOCATOR: KernelHeapAllocator = KernelHeapAllocator::empty();
+//! static ALLOCATOR: KernelHeap = KernelHeap;
 //!
-//! // Called once in kernel_main, before any heap use:
-//! unsafe { ALLOCATOR.init(heap_start, heap_size); }
+//! // Once, before any use:
+//! unsafe { heap::init(heap_start, heap_size) };
 //! ```
 //!
 //! # Future work
@@ -39,96 +37,69 @@
 use core::alloc::{GlobalAlloc, Layout};
 use core::ptr::NonNull;
 
-use linked_list_allocator::LockedHeap;
+use linked_list_allocator::Heap;
 
-// ---------------------------------------------------------------------------
-// Public type
-// ---------------------------------------------------------------------------
+use crate::sync::IrqSpinLock;
 
-/// The kernel's global heap allocator.
+/// Empty, so that every allocation fails, until [`init`].
+static HEAP: IrqSpinLock<Heap> = IrqSpinLock::new(Heap::empty());
+
+/// The kernel's global allocator. A name for the one heap there is.
+pub struct KernelHeap;
+
+/// Give the heap its memory.
 ///
-/// Wraps [`linked_list_allocator::LockedHeap`] behind a safe public API.
-/// The allocator starts uninitialised; call [`init`][Self::init] once during
-/// early boot before the first allocation.
+/// # Safety
 ///
-/// # Safety invariant
-///
-/// `ALLOCATOR.init(start, size)` must be called exactly once with a valid,
-/// writable region before any call to `alloc` or `dealloc`.  Calling `alloc`
-/// on an uninitialised `KernelHeapAllocator` will return a null pointer,
-/// which Rust's allocator contract treats as an allocation failure and will
-/// typically abort.
-pub struct KernelHeapAllocator {
-    inner: LockedHeap,
+/// - Called once, before any allocation.
+/// - `start .. start + size` must be valid, writable, used by nothing else, and
+///   stay so for as long as the kernel runs.
+pub unsafe fn init(start: *mut u8, size: usize) {
+    HEAP.lock().init(start, size);
 }
 
-impl KernelHeapAllocator {
-    /// Creates a new, uninitialised allocator.
-    ///
-    /// No memory is managed until [`init`][Self::init] is called.  This is a
-    /// `const fn` so the allocator can be placed in a `static`.
-    pub const fn empty() -> Self {
-        Self {
-            inner: LockedHeap::empty(),
+/// Bytes that are free, though not necessarily in one piece.
+pub fn free_bytes() -> usize {
+    HEAP.lock().free()
+}
+
+/// Size of the heap in bytes.
+pub fn total_bytes() -> usize {
+    HEAP.lock().size()
+}
+
+/// Whether an allocation of `layout` would succeed. It still does when it is
+/// made, as long as interrupts stay off in between. (One CPU only.)
+///
+/// This asks the heap itself. Allocating and freeing through `alloc::alloc`
+/// would not do: the compiler may leave such a pair out, and take it that the
+/// allocation succeeded.
+pub fn has_room(layout: Layout) -> bool {
+    let mut heap = HEAP.lock();
+    match heap.allocate_first_fit(layout) {
+        Ok(block) => {
+            // SAFETY: just allocated with this layout, and used by nothing.
+            unsafe { heap.deallocate(block, layout) };
+            true
         }
-    }
-
-    /// Initialise the allocator with a backing memory region.
-    ///
-    /// # Arguments
-    ///
-    /// * `heap_start` — pointer to the first byte of the heap region.
-    /// * `heap_size`  — total number of bytes in the region.
-    ///
-    /// # Safety
-    ///
-    /// - `heap_start` must be valid for reads and writes of `heap_size` bytes.
-    /// - The region `[heap_start, heap_start + heap_size)` must not overlap
-    ///   any other live allocation or static.
-    /// - Must be called exactly **once** before any heap allocation.
-    /// - Must be called from a **single-threaded** context (interrupts
-    ///   disabled), which is the normal Phase 1 early-boot environment.
-    pub unsafe fn init(&self, heap_start: *mut u8, heap_size: usize) {
-        // SAFETY: caller guarantees the region is valid, non-overlapping, and
-        // that this is the first and only call.
-        self.inner.lock().init(heap_start, heap_size);
-    }
-
-    /// Returns the number of free bytes currently available in the heap.
-    ///
-    /// Useful for smoke tests and diagnostic output.  Takes the spin-lock
-    /// briefly; do not call from interrupt context.
-    pub fn free_bytes(&self) -> usize {
-        self.inner.lock().free()
-    }
-
-    /// Returns the total size of the heap region (free + allocated).
-    pub fn total_bytes(&self) -> usize {
-        self.inner.lock().size()
+        Err(()) => false,
     }
 }
 
-// ---------------------------------------------------------------------------
-// GlobalAlloc implementation
-// ---------------------------------------------------------------------------
-
-/// SAFETY: `LockedHeap` is `Send + Sync` (guarded by a spin-lock).  The
-/// allocation and deallocation functions are logically thread-safe within the
-/// single-core Phase 1 environment and will remain correct under SMP as long
-/// as the spin-lock is not held across interrupt boundaries.
-unsafe impl GlobalAlloc for KernelHeapAllocator {
+// SAFETY: `linked_list_allocator` returns blocks that fit the layout, inside
+// the memory given to `init`, and never overlapping. The lock makes every
+// operation exclusive. `alloc` returns null if there is no room.
+unsafe impl GlobalAlloc for KernelHeap {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        self.inner
-            .lock()
+        HEAP.lock()
             .allocate_first_fit(layout)
             .map_or(core::ptr::null_mut(), NonNull::as_ptr)
     }
 
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // SAFETY: `ptr` was returned by `alloc` with the same `layout` and has
-        // not been freed yet — guaranteed by the Rust allocator contract.
-        self.inner
-            .lock()
-            .deallocate(NonNull::new_unchecked(ptr), layout);
+    unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+        // SAFETY: the caller passes a block from `alloc` with its layout, once.
+        // Such a block is not null.
+        HEAP.lock()
+            .deallocate(NonNull::new_unchecked(block), layout);
     }
 }

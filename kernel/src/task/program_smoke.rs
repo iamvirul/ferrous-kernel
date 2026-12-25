@@ -257,6 +257,11 @@ fn programs_start_programs(parent: &Parent) {
         len: FRESH.len() as u32,
     };
     parent.give_order(&message);
+    // Meanwhile, allocate all the time: when the timer takes the CPU from here,
+    // the heap is probably in use, and starting a program needs it too.
+    while child.status().is_none() {
+        core::hint::black_box(Vec::<u8>::with_capacity(100));
+    }
     let status = program::wait(child.id).expect("wait");
     assert_eq!(status, ExitStatus::Exited(0), "its first failed check");
     drop(child);
@@ -332,17 +337,66 @@ fn failed_starts(parent: &Parent) {
     };
     take_or_leave(before.0);
     drop(taken);
-    let ObjectRef::Process(id) = parent.held(child) else {
+    order_exit_and_collect(parent, child);
+    unchanged("no frames");
+
+    // The same with the kernel heap, by leaving a gap that grows bit by bit.
+    let mut blocks = fill_heap();
+    let mut refusals = 0;
+    let child = loop {
+        match start(PROBE) {
+            Ok(child) => break child,
+            Err(error) => assert_eq!(error, SpawnError::OutOfMemory),
+        }
+        unchanged("no heap");
+        refusals += 1;
+        blocks.pop().expect("an empty heap is enough");
+    };
+    drop(blocks);
+    order_exit_and_collect(parent, child);
+    unchanged("no heap");
+    assert!(refusals > 100, "the gap has to grow in small steps");
+    log::info!(
+        "[OK] 32.7) a failed start leaves nothing: bad images, full tables, and out of memory at each of {needed} frames"
+    );
+}
+
+/// Let the child that `handle` names exit, and collect it.
+fn order_exit_and_collect(parent: &Parent, handle: CapHandle) {
+    let ObjectRef::Process(id) = parent.held(handle) else {
         panic!("not a process");
     };
     parent.give_order(&order(orders::EXIT, 0));
     let status = program::wait(ProcessId::from_object_id(id));
     assert_eq!(status, Ok(ExitStatus::Exited(0)));
-    space.remove(child).expect("remove");
-    unchanged("no memory");
-    log::info!(
-        "[OK] 32.7) a failed start leaves nothing: bad images, full tables, and out of memory at each of {needed} frames"
-    );
+    let space = parent.party.process.capabilities();
+    space.remove(handle).expect("remove");
+}
+
+/// Use up the kernel heap. The last blocks are small and next to each other, so
+/// that dropping them from the end makes a gap that grows bit by bit.
+fn fill_heap() -> Vec<Vec<u8>> {
+    const GAP: usize = 64 * 1024; // more than starting a program takes
+    const LARGEST: usize = 64 * 1024;
+    const SMALLEST: usize = 64;
+    let mut blocks = Vec::with_capacity(4096);
+    let mut fill = |largest: usize| {
+        let mut size = largest;
+        while size >= SMALLEST {
+            let mut block = Vec::new();
+            if blocks.len() < blocks.capacity() && block.try_reserve_exact(size).is_ok() {
+                blocks.push(block);
+            } else {
+                size /= 2;
+            }
+        }
+    };
+    // Or the optimiser would leave out an allocation that nothing uses.
+    let gap: Vec<u8> = core::hint::black_box(Vec::with_capacity(GAP));
+    fill(LARGEST);
+    drop(gap);
+    fill(SMALLEST);
+    blocks
 }
 
 /// 32.8
