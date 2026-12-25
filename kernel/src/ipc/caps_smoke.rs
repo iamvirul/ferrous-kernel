@@ -313,6 +313,30 @@ fn revoked_on_the_way(world: &World) {
         assert_ne!(*handle, 0);
         assert_eq!(sys_cap_info(*handle), Err(SyscallError::BadHandle));
     }
+
+    // Room for one, and the first of two is dead: the second takes its slot.
+    // The first handle must not come to name the second capability.
+    let (gift, other) = (endpoint_for(b), endpoint_for(b));
+    let sent = on(0, b, move || {
+        send_through(line, &with_caps(2, &[(gift, READ), (other, SEND)]))
+    });
+    until_waiting(endpoint_of(*root), 1);
+    b.enter();
+    assert_eq!(sys_cap_revoke(gift), Ok(2));
+    a.enter();
+    let space = a.process.capabilities();
+    let mut filler = None;
+    while let Ok(handle) = mint_into(space, ObjectRef::DebugLog, Rights::NONE) {
+        filler = Some(handle);
+    }
+    space.remove(filler.expect("not full")).expect("remove");
+    let got = receive_through(*root, CAPS).expect("a dead one needs no room");
+    assert_eq!((got.cap_count, sent.done()), (2, Ok(())));
+    assert_eq!(sys_cap_info(got.caps[0]), Err(SyscallError::BadHandle));
+    assert_eq!(sys_cap_info(got.caps[1]), Ok(endpoint_info(SEND)));
+    space.remove_object(ObjectRef::DebugLog);
+    sys_cap_remove(got.caps[1]).expect("remove");
+
     on(0, b, move || sys_cap_remove(line))
         .done()
         .expect("remove");

@@ -603,7 +603,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Boot smoke test 31.1–31.7 runs #83's scenario and the failure paths
   between three processes. In ring-3 checks 82–90, the test program lends a
   capability to a server and uses the one it gets back.
-- 30 mutants, all caught. A full derivation tree during a send is not tested.
+- 31 mutants, all caught. A full derivation tree during a send is not tested.
 
 #### Documentation and Tooling
 - README badges: CI, Release, CodeQL, latest release version, license,
