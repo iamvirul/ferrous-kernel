@@ -1,32 +1,46 @@
 //! [`Exchange`]: messages in transit and what each waiting task is owed
 //! (ADR-0013 §2, §3).
 
-use crate::{Action, Endpoint, EndpointError, Message};
+use core::mem;
+
+use crate::{Action, Endpoint, EndpointError};
+
+/// Why a wait ended without a message or an answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ended {
+    /// The endpoint closed, or the server gave up a call without answering.
+    Closed,
+    /// The capability the task was waiting with was revoked (ADR-0015 §6).
+    Revoked,
+}
 
 /// How a wait ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "ignoring this loses what the message carries"]
+pub enum Outcome<T> {
     /// A plain send: a receiver took the message.
     Sent,
     /// A receive or a call: the message or the reply.
-    Message(Message),
-    /// The endpoint closed, or the server gave up a call without answering.
-    Closed,
+    Message(T),
+    /// A send or a call nobody received: the sender has its message back.
+    Unsent(T, Ended),
+    /// A receive, or a call that *was* received, that got nothing.
+    Ended(Ended),
 }
 
 /// One task's part in an exchange.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Slot {
+#[derive(Debug)]
+enum Slot<T> {
     /// Not waiting.
     Idle,
     /// Queued on an endpoint with a message to hand over.
-    Sending { message: Message, wants_reply: bool },
+    Sending { message: T, wants_reply: bool },
     /// Queued on an endpoint for a message.
     Receiving,
     /// Its call was received; waiting for the answer.
     AwaitingReply,
     /// Woken, or about to be: how the wait ended.
-    Done(Outcome),
+    Done(Outcome<T>),
 }
 
 /// What the kernel must do after [`Exchange::send`].
@@ -40,22 +54,23 @@ pub struct Sent {
 }
 
 /// What the kernel must do after [`Exchange::receive`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 #[must_use = "ignoring this strands a task"]
-pub struct Received {
+pub struct Received<T> {
     /// The message, if a sender was waiting. Otherwise block the caller.
-    pub message: Option<Message>,
+    pub message: Option<T>,
     /// Wake this task: its message was taken.
     pub wake_sender: Option<u16>,
     /// Wake this task: the receiver owed it a reply and moved on.
     pub wake_abandoned: Option<u16>,
 }
 
-/// The replying task owes no one an answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NoCaller;
-
 /// The message slots and reply debts of up to `N` tasks, by task number.
+///
+/// `T` is a message with everything it carries. It is moved, never copied:
+/// it is with the sender, in one slot, or with the receiver, and one that is
+/// not received goes back to its sender. A type that is not `Copy` can
+/// therefore hold resources (ADR-0015 §3).
 ///
 /// Every method that completes another task's wait records its outcome
 /// *before* returning that task to be woken, so a woken task always finds
@@ -68,13 +83,13 @@ pub struct NoCaller;
 ///   `AwaitingReply` task is owed by exactly one task. A caller is therefore
 ///   answered or let go, never both and never forgotten.
 #[derive(Debug)]
-pub struct Exchange<const N: usize> {
-    slots: [Slot; N],
+pub struct Exchange<T, const N: usize> {
+    slots: [Slot<T>; N],
     /// The caller each task must answer, if any.
     owes: [Option<u16>; N],
 }
 
-impl<const N: usize> Exchange<N> {
+impl<T, const N: usize> Exchange<T, N> {
     /// No task is waiting. `const` so it can initialise a `static`.
     pub const fn new() -> Self {
         const { assert!(N > 0 && N <= u16::MAX as usize) };
@@ -89,7 +104,7 @@ impl<const N: usize> Exchange<N> {
     ///
     /// # Errors
     ///
-    /// See [`EndpointError`]; nothing changes.
+    /// See [`EndpointError`]; nothing changes, and `message` comes back.
     ///
     /// # Panics
     ///
@@ -98,11 +113,15 @@ impl<const N: usize> Exchange<N> {
         &mut self,
         endpoint: &mut Endpoint<u16, M>,
         task: u16,
-        message: Message,
+        message: T,
         wants_reply: bool,
-    ) -> Result<Sent, EndpointError> {
+    ) -> Result<Sent, (EndpointError, T)> {
         self.assert_idle(task);
-        match endpoint.send(task)? {
+        let action = match endpoint.send(task) {
+            Ok(action) => action,
+            Err(error) => return Err((error, message)),
+        };
+        match action {
             Action::Block => {
                 *self.slot(task) = Slot::Sending {
                     message,
@@ -114,8 +133,9 @@ impl<const N: usize> Exchange<N> {
                 })
             }
             Action::Match(receiver) => {
-                assert_eq!(*self.slot(receiver), Slot::Receiving, "queued receiver");
-                *self.slot(receiver) = Slot::Done(Outcome::Message(message));
+                let slot = self.slot(receiver);
+                assert!(matches!(slot, Slot::Receiving), "queued receiver");
+                *slot = Slot::Done(Outcome::Message(message));
                 if wants_reply {
                     self.owe(receiver, task);
                 }
@@ -128,7 +148,7 @@ impl<const N: usize> Exchange<N> {
     }
 
     /// `task` wants a message from `endpoint`. If it still owes a reply, that
-    /// caller is let go with [`Outcome::Closed`].
+    /// caller is let go with [`Ended::Closed`].
     ///
     /// # Errors
     ///
@@ -141,7 +161,7 @@ impl<const N: usize> Exchange<N> {
         &mut self,
         endpoint: &mut Endpoint<u16, M>,
         task: u16,
-    ) -> Result<Received, EndpointError> {
+    ) -> Result<Received<T>, EndpointError> {
         self.assert_idle(task);
         let action = endpoint.receive(task)?;
         let wake_abandoned = self.abandon(task);
@@ -151,10 +171,11 @@ impl<const N: usize> Exchange<N> {
                 (None, None)
             }
             Action::Match(sender) => {
+                let sent = Slot::Done(Outcome::Sent);
                 let Slot::Sending {
                     message,
                     wants_reply,
-                } = *self.slot(sender)
+                } = mem::replace(self.slot(sender), sent)
                 else {
                     panic!("task {sender} was queued to send without a message");
                 };
@@ -162,7 +183,6 @@ impl<const N: usize> Exchange<N> {
                     self.owe(task, sender);
                     (Some(message), None)
                 } else {
-                    *self.slot(sender) = Slot::Done(Outcome::Sent);
                     (Some(message), Some(sender))
                 }
             }
@@ -178,26 +198,29 @@ impl<const N: usize> Exchange<N> {
     ///
     /// # Errors
     ///
-    /// [`NoCaller`] if it owes no answer.
-    pub fn reply(&mut self, task: u16, message: Message) -> Result<u16, NoCaller> {
-        let caller = self.owes[usize::from(task)].take().ok_or(NoCaller)?;
+    /// `message`, if it owes no answer.
+    pub fn reply(&mut self, task: u16, message: T) -> Result<u16, T> {
+        let Some(caller) = self.owes[usize::from(task)].take() else {
+            return Err(message);
+        };
         self.complete(caller, Outcome::Message(message));
         Ok(caller)
     }
 
-    /// The endpoint `task` was queued on has closed. The kernel then wakes
-    /// it.
+    /// `task` has been taken off the queue of its endpoint for `reason`. A
+    /// sender gets its message back. The kernel then wakes it.
     ///
     /// # Panics
     ///
     /// If it was not queued (a kernel bug).
-    pub fn endpoint_closed(&mut self, task: u16) {
+    pub fn end_wait(&mut self, task: u16, reason: Ended) {
         let slot = self.slot(task);
-        assert!(
-            matches!(slot, Slot::Sending { .. } | Slot::Receiving),
-            "task {task} was not queued"
-        );
-        *slot = Slot::Done(Outcome::Closed);
+        let outcome = match mem::replace(slot, Slot::Idle) {
+            Slot::Sending { message, .. } => Outcome::Unsent(message, reason),
+            Slot::Receiving => Outcome::Ended(reason),
+            _ => panic!("task {task} was not queued"),
+        };
+        *slot = Slot::Done(outcome);
     }
 
     /// `task` is running and about to end. Returns the caller to wake, if it
@@ -209,21 +232,24 @@ impl<const N: usize> Exchange<N> {
 
     /// How `task`'s wait ended, once: it is idle afterwards. `None` if
     /// nothing has ended it.
-    pub fn finish(&mut self, task: u16) -> Option<Outcome> {
+    pub fn finish(&mut self, task: u16) -> Option<Outcome<T>> {
         let slot = self.slot(task);
-        let Slot::Done(outcome) = *slot else {
+        if !matches!(slot, Slot::Done(_)) {
             return None;
-        };
-        *slot = Slot::Idle;
-        Some(outcome)
+        }
+        match mem::replace(slot, Slot::Idle) {
+            Slot::Done(outcome) => Some(outcome),
+            _ => None,
+        }
     }
 
-    fn slot(&mut self, task: u16) -> &mut Slot {
+    fn slot(&mut self, task: u16) -> &mut Slot<T> {
         &mut self.slots[usize::from(task)]
     }
 
     fn assert_idle(&mut self, task: u16) {
-        assert_eq!(*self.slot(task), Slot::Idle, "task {task} is still waiting");
+        let is_idle = matches!(self.slot(task), Slot::Idle);
+        assert!(is_idle, "task {task} is still waiting");
     }
 
     /// `server` received `caller`'s call.
@@ -236,18 +262,21 @@ impl<const N: usize> Exchange<N> {
     /// Let go of the caller `server` owes, if any.
     fn abandon(&mut self, server: u16) -> Option<u16> {
         let caller = self.owes[usize::from(server)].take()?;
-        self.complete(caller, Outcome::Closed);
+        self.complete(caller, Outcome::Ended(Ended::Closed));
         Some(caller)
     }
 
-    fn complete(&mut self, caller: u16, outcome: Outcome) {
+    fn complete(&mut self, caller: u16, outcome: Outcome<T>) {
         let slot = self.slot(caller);
-        assert_eq!(*slot, Slot::AwaitingReply, "an owed task awaits its reply");
+        assert!(
+            matches!(slot, Slot::AwaitingReply),
+            "an owed task awaits its reply"
+        );
         *slot = Slot::Done(outcome);
     }
 }
 
-impl<const N: usize> Default for Exchange<N> {
+impl<T, const N: usize> Default for Exchange<T, N> {
     fn default() -> Self {
         Self::new()
     }
@@ -255,17 +284,19 @@ impl<const N: usize> Default for Exchange<N> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Exchange, NoCaller, Outcome, Received, Sent};
+    use std::rc::Rc;
+
+    use super::{Ended, Exchange, Outcome, Received, Sent};
     use crate::{Endpoint, EndpointError, Message};
 
     type Ep = Endpoint<u16, 8>;
-    type Ex = Exchange<8>;
+    type Ex = Exchange<Message, 8>;
 
     const BLOCK: Sent = Sent {
         wake: None,
         block: true,
     };
-    const QUIET: Received = Received {
+    const QUIET: Received<Message> = Received {
         message: None,
         wake_sender: None,
         wake_abandoned: None,
@@ -282,7 +313,9 @@ mod tests {
         }
     }
 
-    fn got(label: u64) -> Option<Outcome> {
+    const CLOSED: Option<Outcome<Message>> = Some(Outcome::Ended(Ended::Closed));
+
+    fn got(label: u64) -> Option<Outcome<Message>> {
         Some(Outcome::Message(msg(label)))
     }
 
@@ -364,7 +397,7 @@ mod tests {
             assert_eq!(x.finish(1), None, "received is not answered");
             assert_eq!(x.reply(2, msg(9)), Ok(1));
             assert_eq!(x.finish(1), got(9));
-            assert_eq!(x.reply(2, msg(9)), Err(NoCaller), "the right is used up");
+            assert_eq!(x.reply(2, msg(9)), Err(msg(9)), "the right is used up");
         }
     }
 
@@ -373,7 +406,7 @@ mod tests {
         let (mut x, mut e) = new();
         let _ = x.send(&mut e, 1, msg(5), false).unwrap();
         let _ = x.receive(&mut e, 2).unwrap();
-        assert_eq!(x.reply(2, msg(9)), Err(NoCaller));
+        assert_eq!(x.reply(2, msg(9)), Err(msg(9)));
     }
 
     #[test]
@@ -402,8 +435,8 @@ mod tests {
                 ..QUIET
             })
         );
-        assert_eq!(x.finish(1), Some(Outcome::Closed));
-        assert_eq!(x.reply(2, msg(9)), Err(NoCaller), "too late to answer");
+        assert_eq!(x.finish(1), CLOSED);
+        assert_eq!(x.reply(2, msg(9)), Err(msg(9)), "too late to answer");
     }
 
     #[test]
@@ -445,20 +478,72 @@ mod tests {
     }
 
     #[test]
-    fn closing_ends_every_queued_wait() {
-        for role in 0..3 {
-            let (mut x, mut e) = new();
-            let blocked = match role {
-                0 => x.receive(&mut e, 1) == Ok(QUIET),
-                1 => x.send(&mut e, 1, msg(5), false) == Ok(BLOCK),
-                _ => x.send(&mut e, 1, msg(5), true) == Ok(BLOCK),
-            };
-            assert!(blocked);
-            for task in e.close().unwrap().iter() {
-                x.endpoint_closed(task);
+    fn a_wait_that_is_ended_says_why_and_returns_the_message() {
+        for reason in [Ended::Closed, Ended::Revoked] {
+            for (sends, wants_reply) in [(false, false), (true, false), (true, true)] {
+                let (mut x, mut e) = new();
+                let expected = if sends {
+                    assert_eq!(x.send(&mut e, 1, msg(5), wants_reply), Ok(BLOCK));
+                    Outcome::Unsent(msg(5), reason)
+                } else {
+                    assert_eq!(x.receive(&mut e, 1), Ok(QUIET));
+                    Outcome::Ended(reason)
+                };
+                assert!(e.cancel(1));
+                x.end_wait(1, reason);
+                assert_eq!(x.finish(1), Some(expected));
+                assert_eq!(x.release(1), None, "idle again");
             }
-            assert_eq!(x.finish(1), Some(Outcome::Closed), "role {role}");
         }
+    }
+
+    #[test]
+    fn ending_one_wait_leaves_the_next_in_line() {
+        let (mut x, mut e) = new();
+        for task in [1, 3] {
+            assert_eq!(x.send(&mut e, task, msg(task.into()), true), Ok(BLOCK));
+        }
+        assert!(e.cancel(1));
+        x.end_wait(1, Ended::Revoked);
+        assert_eq!(x.receive(&mut e, 2).unwrap().message, Some(msg(3)));
+        assert_eq!(x.reply(2, msg(9)), Ok(3));
+    }
+
+    #[test]
+    #[should_panic(expected = "was not queued")]
+    fn a_received_call_cannot_be_ended_as_if_it_were_queued() {
+        let (mut x, mut e) = new();
+        let _ = x.send(&mut e, 1, msg(5), true).unwrap();
+        let _ = x.receive(&mut e, 2).unwrap();
+        x.end_wait(1, Ended::Revoked);
+    }
+
+    /// Whatever happens to a message, there is exactly one of it, and none
+    /// is left behind in the exchange.
+    #[test]
+    fn what_a_message_carries_has_one_holder() {
+        let mut x = Exchange::<Rc<()>, 8>::new();
+        let mut e = Ep::new(1);
+        let cargo = Rc::new(());
+        let count = || Rc::strong_count(&cargo) - 1;
+
+        let _ = x.send(&mut e, 1, cargo.clone(), true).unwrap();
+        assert_eq!(count(), 1, "queued");
+        let received = x.receive(&mut e, 2).unwrap().message;
+        assert_eq!(count(), 1, "received");
+        assert_eq!(x.reply(2, received.unwrap()), Ok(1));
+        assert_eq!(count(), 1, "in the answer");
+        drop(x.finish(1));
+        assert_eq!(count(), 0);
+
+        drop(x.reply(2, cargo.clone()).unwrap_err());
+        let _ = x.send(&mut e, 1, cargo.clone(), false).unwrap();
+        assert!(e.cancel(1));
+        x.end_wait(1, Ended::Closed);
+        drop(x.finish(1));
+        let _ = e.close().unwrap();
+        drop(x.send(&mut e, 1, cargo.clone(), false).unwrap_err());
+        assert_eq!(count(), 0, "every failure gave it back");
     }
 
     #[test]
@@ -478,7 +563,7 @@ mod tests {
         let _ = x.send(&mut e, 1, msg(5), true).unwrap();
         let _ = x.receive(&mut e, 2).unwrap();
         assert_eq!(x.release(2), Some(1));
-        assert_eq!(x.finish(1), Some(Outcome::Closed));
+        assert_eq!(x.finish(1), CLOSED);
         assert_eq!(x.release(2), None);
     }
 
@@ -486,7 +571,8 @@ mod tests {
     fn errors_change_nothing() {
         let (mut x, mut e) = new();
         let _ = e.close().unwrap();
-        assert_eq!(x.send(&mut e, 1, msg(5), true), Err(EndpointError::Closed));
+        let refused = x.send(&mut e, 1, msg(5), true);
+        assert_eq!(refused, Err((EndpointError::Closed, msg(5))));
         assert_eq!(x.receive(&mut e, 1), Err(EndpointError::Closed));
         assert_eq!(x.release(1), None, "still idle");
     }

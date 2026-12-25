@@ -1,4 +1,4 @@
-//! Kernel IPC layer (ADR-0006, ADR-0013, ADR-0014).
+//! Kernel IPC layer (ADR-0006, ADR-0013, ADR-0014, ADR-0015).
 //!
 //! The pure types live in `ferrous-ipc`. This module holds the system-wide
 //! endpoint table and message slots, and turns their decisions into
@@ -11,8 +11,15 @@
 //! queue has therefore already blocked, and waking it cannot fail. Whoever
 //! ends a wait records the outcome before the wake-up.
 //!
-//! The functions here take endpoint ids and check no authority; the syscall
-//! layer does that.
+//! The functions here check no authority; the syscall layer does that, and
+//! says which capability it checked ([`Via`]). If that one is revoked while
+//! the task is queued, [`end_revoked_waits`] ends its wait (ADR-0015 §6).
+//!
+//! # What a message carries
+//!
+//! In the kernel a message travels in an [`Envelope`], which holds its
+//! capabilities and its buffer. There is only ever one of it. Whoever ends up
+//! with it unpacks it, if it was received, or gives it back.
 //!
 //! # Lifetime of an endpoint
 //!
@@ -29,11 +36,15 @@
 
 pub mod buffer;
 mod buffer_smoke;
+mod caps_smoke;
+mod envelope;
 mod exchange_smoke;
 mod smoke;
 
 pub use buffer::BufferError;
 pub use buffer_smoke::smoke_test as buffer_smoke_test;
+pub use caps_smoke::smoke_test as caps_smoke_test;
+pub use envelope::Accept;
 pub use exchange_smoke::{smoke_test as exchange_smoke_test, start_echo_server, UNANSWERED_CALL};
 pub use ferrous_ipc::{
     BufferRef, Channel, ChannelSide, Endpoint, EndpointError, EndpointState, Message, MESSAGE_SIZE,
@@ -41,13 +52,17 @@ pub use ferrous_ipc::{
 pub use smoke::smoke_test;
 
 use ferrous_cap::{ObjectTable, ObjectTableFull};
-use ferrous_ipc::{Exchange, Outcome};
+use ferrous_ipc::{Ended, Exchange, Outcome};
 
 use crate::arch::x86_64::cpu::{disable_interrupts, InterruptGuard};
-use crate::cap::{mint_into, CapError, CapHandle, CapabilitySpace, ObjectId, ObjectRef, Rights};
+use crate::cap::{
+    self, mint_into, CapEntry, CapError, CapHandle, CapabilitySpace, NodeId, ObjectId, ObjectRef,
+    Rights,
+};
 use crate::sched::scheduler::{self, MAX_TASKS};
 use crate::sync::IrqSpinLock;
 use crate::task::{ProcessId, TaskId};
+use envelope::Envelope;
 
 /// Most endpoints that can exist at once, system-wide.
 pub const MAX_ENDPOINTS: usize = 128;
@@ -65,13 +80,70 @@ type KernelEndpoint = Endpoint<TaskSlot, MAX_TASKS>;
 /// both.
 struct IpcState {
     endpoints: ObjectTable<KernelEndpoint, MAX_ENDPOINTS>,
-    exchange: Exchange<MAX_TASKS>,
+    exchange: Exchange<Envelope, MAX_TASKS>,
+    /// What each task was last queued with, if it was a capability. Stale
+    /// once the task is off the queue.
+    queued_with: [Option<Authority>; MAX_TASKS],
+}
+
+/// The endpoint a task waits on, and the capability that allows it to.
+#[derive(Clone, Copy)]
+struct Authority {
+    endpoint: ObjectId,
+    node: NodeId,
 }
 
 static IPC: IrqSpinLock<IpcState> = IrqSpinLock::new(IpcState {
     endpoints: ObjectTable::new(),
     exchange: Exchange::new(),
+    queued_with: [None; MAX_TASKS],
 });
+
+/// An endpoint and how the running task came to use it.
+///
+/// Kernel tasks may name an endpoint directly: `ObjectId` converts to a `Via`
+/// without a badge, and nothing can revoke that.
+#[derive(Debug, Clone, Copy)]
+pub struct Via {
+    endpoint: ObjectId,
+    node: Option<NodeId>,
+    badge: u64,
+}
+
+impl Via {
+    /// Through a capability to `endpoint` that was just checked.
+    pub fn capability(endpoint: ObjectId, entry: &CapEntry) -> Self {
+        Self {
+            endpoint,
+            node: Some(entry.node()),
+            badge: entry.capability().badge(),
+        }
+    }
+
+    /// The endpoint.
+    pub fn endpoint(&self) -> ObjectId {
+        self.endpoint
+    }
+
+    fn authority(&self) -> Option<Authority> {
+        let endpoint = self.endpoint;
+        self.node.map(|node| Authority { endpoint, node })
+    }
+
+    fn is_revoked(&self) -> bool {
+        self.node.is_some_and(|node| !cap::is_live(node))
+    }
+}
+
+impl From<ObjectId> for Via {
+    fn from(endpoint: ObjectId) -> Self {
+        Self {
+            endpoint,
+            node: None,
+            badge: 0,
+        }
+    }
+}
 
 /// What the creator of an endpoint may do with it.
 const CREATOR_RIGHTS: Rights = Rights::READ
@@ -90,8 +162,23 @@ pub enum IpcError {
     Buffer(BufferError),
     /// [`MAX_ENDPOINTS`] exist already.
     TableFull,
-    /// The capability to the endpoint could not be stored.
+    /// A capability could not be used, sent or stored.
     Capability(CapError),
+}
+
+impl From<CapError> for IpcError {
+    fn from(error: CapError) -> Self {
+        IpcError::Capability(error)
+    }
+}
+
+impl From<Ended> for IpcError {
+    fn from(reason: Ended) -> Self {
+        match reason {
+            Ended::Closed => IpcError::Closed,
+            Ended::Revoked => IpcError::Capability(CapError::Revoked),
+        }
+    }
 }
 
 impl From<BufferError> for IpcError {
@@ -118,144 +205,150 @@ impl From<ObjectTableFull> for IpcError {
     }
 }
 
-/// Send `message` to endpoint `id`. Blocks until a receiver takes it. A
-/// buffer in it moves to the receiver, or stays if this fails.
+/// Send `message` to an endpoint. Blocks until a receiver takes it. What it
+/// carries goes to the receiver, or stays if this fails.
 ///
 /// # Errors
 ///
-/// [`IpcError::Closed`] if the endpoint is or becomes closed, or
-/// [`IpcError::Buffer`] or [`IpcError::Capability`] for the buffer.
-pub fn send(id: ObjectId, message: &Message) -> Result<(), IpcError> {
-    let mut message = *message;
-    let taken = buffer::take_for_sending(&mut message)?;
-    let result = match send_and_wait(id, &message, false) {
-        Ok(None | Some(Outcome::Sent)) => return Ok(()),
-        Ok(Some(Outcome::Closed)) => Err(IpcError::Closed),
-        Ok(Some(Outcome::Message(_))) => unreachable!("a plain send was answered"),
-        Err(error) => Err(error),
-    };
-    if let Some(taken) = taken {
-        buffer::give_back(taken);
+/// [`IpcError::Closed`] if the endpoint is or becomes closed,
+/// [`CapError::Revoked`] if the capability used is or becomes revoked, or
+/// [`IpcError::Buffer`] or [`IpcError::Capability`] for what it carries.
+pub fn send(via: impl Into<Via>, message: &Message) -> Result<(), IpcError> {
+    let via = via.into();
+    let envelope = Envelope::seal(message, via.badge)?;
+    match send_and_wait(via, envelope, false)? {
+        Outcome::Sent => Ok(()),
+        other => unreachable!("a plain send ended with {other:?}"),
     }
-    result
 }
 
-/// Send `message` to endpoint `id` and wait for the answer of the task that
-/// receives it. Buffers are not accepted; see [`call_with`].
+/// Send `message` to an endpoint and wait for the answer of the task that
+/// receives it. Nothing carried by the answer is accepted; see
+/// [`call_with`].
 ///
 /// # Errors
 ///
 /// As [`call_with`].
-pub fn call(id: ObjectId, message: &Message) -> Result<Message, IpcError> {
-    call_with(id, message, false, || true)
+pub fn call(via: impl Into<Via>, message: &Message) -> Result<Message, IpcError> {
+    call_with(via, message, Accept::NOTHING, || true)
 }
 
-/// [`call`], accepting a buffer in the answer if `accept_buffer`. `ready`
-/// says, once the answer is there, whether the caller can still take it.
+/// [`call`], accepting what `accept` says from the answer. `ready` says,
+/// once the answer is there, whether the caller can still take it.
 ///
 /// # Errors
 ///
-/// [`IpcError::Closed`] if the endpoint is or becomes closed, or if the
-/// receiver receives again or ends without answering.
-/// [`IpcError::Buffer`] or [`IpcError::Capability`] if a buffer cannot be
-/// sent, or the one in the answer not taken; that answer is lost.
+/// As [`send`] until the call is received. After that, [`IpcError::Closed`]
+/// if the receiver receives again or ends without answering, or
+/// [`IpcError::Buffer`] or [`IpcError::Capability`] if what the answer
+/// carries cannot be taken; that answer is lost.
 pub fn call_with(
-    id: ObjectId,
+    via: impl Into<Via>,
     message: &Message,
-    accept_buffer: bool,
+    accept: Accept,
     ready: impl FnOnce() -> bool,
 ) -> Result<Message, IpcError> {
-    let mut message = *message;
-    let taken = buffer::take_for_sending(&mut message)?;
-    let error = match send_and_wait(id, &message, true) {
-        Ok(Some(Outcome::Message(reply))) => return take_in(reply, accept_buffer, ready),
-        Ok(Some(Outcome::Closed)) => IpcError::Closed,
-        Ok(None | Some(Outcome::Sent)) => unreachable!("a call ended without an answer"),
-        Err(error) => error,
-    };
-    // Does nothing if the call was received and only its answer is missing.
-    if let Some(taken) = taken {
-        buffer::give_back(taken);
+    let via = via.into();
+    let envelope = Envelope::seal(message, via.badge)?;
+    match send_and_wait(via, envelope, true)? {
+        Outcome::Message(answer) => answer.open(accept, ready),
+        other => unreachable!("a call ended with {other:?}"),
     }
-    Err(error)
 }
 
-/// The running task has received `message`: take its buffer, if any.
-fn take_in(
-    mut message: Message,
-    accept_buffer: bool,
-    ready: impl FnOnce() -> bool,
-) -> Result<Message, IpcError> {
-    // Asked before the buffer is installed. Otherwise the task could own a
-    // buffer whose handle it is never told.
-    if !ready() {
-        buffer::discard(&message);
-        return Err(BufferError::ReceiverGone.into());
-    }
-    buffer::deliver(&mut message, accept_buffer)?;
-    Ok(message)
-}
-
-/// Send, and block if the exchange says so. `None` if it did not block.
+/// Send, and block if the exchange says so. An envelope that nobody received
+/// is given back to the running task's process.
 fn send_and_wait(
-    id: ObjectId,
-    message: &Message,
+    via: Via,
+    envelope: Envelope,
     wants_reply: bool,
-) -> Result<Option<Outcome>, IpcError> {
+) -> Result<Outcome<Envelope>, IpcError> {
     let task = current_slot();
     let scope = disable_interrupts();
-    let sent = {
+    let sent = if via.is_revoked() {
+        Err((Ended::Revoked.into(), envelope))
+    } else {
         let mut ipc = IPC.lock();
         let IpcState {
             endpoints,
             exchange,
+            queued_with,
         } = &mut *ipc;
-        let endpoint = endpoints.get_mut(id).map_err(|_| IpcError::Closed)?;
-        exchange
-            .send(endpoint, task, *message, wants_reply)
-            .map_err(IpcError::from)?
+        queued_with[usize::from(task)] = via.authority();
+        match endpoints.get_mut(via.endpoint) {
+            Ok(endpoint) => exchange
+                .send(endpoint, task, envelope, wants_reply)
+                .map_err(|(error, envelope)| (error.into(), envelope)),
+            Err(_) => Err((IpcError::Closed, envelope)),
+        }
+    };
+    let sent = match sent {
+        Ok(sent) => sent,
+        Err((error, envelope)) => {
+            drop(scope);
+            envelope.give_back();
+            return Err(error);
+        }
     };
     if let Some(receiver) = sent.wake {
         wake(receiver);
     }
-    Ok(sent.block.then(|| wait(task, scope)))
+    if !sent.block {
+        return Ok(Outcome::Sent);
+    }
+    match wait(task, scope) {
+        Outcome::Unsent(envelope, reason) => {
+            envelope.give_back();
+            Err(reason.into())
+        }
+        Outcome::Ended(reason) => Err(reason.into()),
+        outcome => Ok(outcome),
+    }
 }
 
-/// Take a message from endpoint `id`. Blocks until one arrives. Buffers are
-/// not accepted; see [`receive_with`].
+/// Take a message from an endpoint. Blocks until one arrives. Nothing it
+/// carries is accepted; see [`receive_with`].
 ///
 /// # Errors
 ///
 /// As [`receive_with`].
-pub fn receive(id: ObjectId) -> Result<Message, IpcError> {
-    receive_with(id, false, || true)
+pub fn receive(via: impl Into<Via>) -> Result<Message, IpcError> {
+    receive_with(via, Accept::NOTHING, || true)
 }
 
-/// [`receive`], accepting a buffer in the message if `accept_buffer`.
-/// `ready` says, once a message is there, whether the caller can still take
-/// it. If the running task still owes a reply, that caller gets
-/// [`IpcError::Closed`].
+/// [`receive`], accepting what `accept` says from the message. `ready` says,
+/// once a message is there, whether the caller can still take it. If the
+/// running task still owes a reply, that caller gets [`IpcError::Closed`].
 ///
 /// # Errors
 ///
-/// [`IpcError::Closed`] if the endpoint is or becomes closed. If it already
-/// was, a reply that is owed stays owed. [`IpcError::Buffer`] or
-/// [`IpcError::Capability`] if the buffer cannot be taken; the message is
-/// lost, but if it was a call, the reply is owed.
+/// [`IpcError::Closed`] if the endpoint is or becomes closed, and
+/// [`CapError::Revoked`] if the capability used is or becomes revoked. If it
+/// already was, a reply that is owed stays owed. [`IpcError::Buffer`] or
+/// [`IpcError::Capability`] if what the message carries cannot be taken; the
+/// message is lost, but if it was a call, the reply is owed.
 pub fn receive_with(
-    id: ObjectId,
-    accept_buffer: bool,
+    via: impl Into<Via>,
+    accept: Accept,
     ready: impl FnOnce() -> bool,
 ) -> Result<Message, IpcError> {
+    let via = via.into();
     let task = current_slot();
     let scope = disable_interrupts();
+    if via.is_revoked() {
+        return Err(Ended::Revoked.into());
+    }
     let received = {
         let mut ipc = IPC.lock();
         let IpcState {
             endpoints,
             exchange,
+            queued_with,
         } = &mut *ipc;
-        let endpoint = endpoints.get_mut(id).map_err(|_| IpcError::Closed)?;
+        queued_with[usize::from(task)] = via.authority();
+        let endpoint = endpoints
+            .get_mut(via.endpoint)
+            .map_err(|_| IpcError::Closed)?;
         exchange.receive(endpoint, task).map_err(IpcError::from)?
     };
     for other in [received.wake_abandoned, received.wake_sender]
@@ -264,39 +357,77 @@ pub fn receive_with(
     {
         wake(other);
     }
-    let message = match received.message {
-        Some(message) => {
+    let envelope = match received.message {
+        Some(envelope) => {
             drop(scope);
-            message
+            envelope
         }
         None => match wait(task, scope) {
-            Outcome::Message(message) => message,
-            Outcome::Closed => return Err(IpcError::Closed),
-            Outcome::Sent => unreachable!("a receive ended as a send"),
+            Outcome::Message(envelope) => envelope,
+            Outcome::Ended(reason) => return Err(reason.into()),
+            other => unreachable!("a receive ended with {other:?}"),
         },
     };
-    take_in(message, accept_buffer, ready)
+    envelope.open(accept, ready)
 }
 
-/// Answer the call the running task received last. Never blocks. A buffer in
-/// `message` moves to the caller, or stays if this fails.
+/// Answer the call the running task received last. Never blocks. What
+/// `message` carries goes to the caller, or stays if this fails.
 ///
 /// # Errors
 ///
-/// [`IpcError::NoCaller`] if it owes no answer, or an error of the buffer.
+/// [`IpcError::NoCaller`] if it owes no answer, or an error for what the
+/// message carries.
 pub fn reply(message: &Message) -> Result<(), IpcError> {
     let task = current_slot();
-    let mut message = *message;
-    let taken = buffer::take_for_sending(&mut message)?;
-    let answered = IPC.lock().exchange.reply(task, message);
-    let Ok(caller) = answered else {
-        if let Some(taken) = taken {
-            buffer::give_back(taken);
+    // No badge: the caller knows whom it called.
+    let envelope = Envelope::seal(message, 0)?;
+    let answered = IPC.lock().exchange.reply(task, envelope);
+    match answered {
+        Ok(caller) => {
+            wake(caller);
+            Ok(())
         }
-        return Err(IpcError::NoCaller);
-    };
-    wake(caller);
-    Ok(())
+        Err(envelope) => {
+            envelope.give_back();
+            Err(IpcError::NoCaller)
+        }
+    }
+}
+
+/// End the wait of every task that is queued with a capability that is no
+/// longer live: it gets [`CapError::Revoked`], and what it was sending back.
+/// Call after a revocation, in the same interrupt-disabled scope, so that
+/// nothing is exchanged in between (ADR-0015 §6). At most `MAX_TASKS` checks.
+///
+/// A call that was received is not queued any more, and is still answered.
+pub fn end_revoked_waits() {
+    let _scope = disable_interrupts();
+    // Copied, because the derivation tree is not locked under the IPC lock.
+    let queued_with = IPC.lock().queued_with;
+    for (task, authority) in queued_with.iter().enumerate() {
+        let Some(Authority { endpoint, node }) = *authority else {
+            continue;
+        };
+        if cap::is_live(node) {
+            continue;
+        }
+        let task = task as TaskSlot; // < MAX_TASKS, asserted to fit above
+        let was_queued = {
+            let mut ipc = IPC.lock();
+            ipc.queued_with[usize::from(task)] = None;
+            let endpoint = ipc.endpoints.get_mut(endpoint);
+            let was_queued = endpoint.is_ok_and(|e| e.cancel(task));
+            if was_queued {
+                ipc.exchange.end_wait(task, Ended::Revoked);
+            }
+            was_queued
+        };
+        if was_queued {
+            log::debug!("ipc.revoked task={task}");
+            wake(task);
+        }
+    }
 }
 
 /// The running task is about to end: let go of a caller it still owes. A
@@ -311,7 +442,7 @@ pub fn release_current() {
 
 /// Block the running task, which queued itself inside `scope`, and return
 /// how its wait ended.
-fn wait(task: TaskSlot, scope: InterruptGuard) -> Outcome {
+fn wait(task: TaskSlot, scope: InterruptGuard) -> Outcome<Envelope> {
     scheduler::block_current_with(scope);
     IPC.lock()
         .exchange
@@ -399,6 +530,7 @@ pub fn close(id: ObjectId) -> Result<usize, IpcError> {
         let IpcState {
             endpoints,
             exchange,
+            ..
         } = &mut *ipc;
         let mut endpoint = endpoints.remove(id).map_err(|_| IpcError::Closed)?;
         let mut peer = endpoint.peer().and_then(|p| endpoints.remove(p).ok());
@@ -408,7 +540,7 @@ pub fn close(id: ObjectId) -> Result<usize, IpcError> {
             .and_then(|p| p.close().ok())
             .unwrap_or_default();
         for task in waiters.iter().chain(peer_waiters.iter()) {
-            exchange.endpoint_closed(task);
+            exchange.end_wait(task, Ended::Closed);
         }
         (waiters, peer_waiters)
     };

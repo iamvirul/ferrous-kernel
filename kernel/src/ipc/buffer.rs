@@ -71,10 +71,6 @@ struct Buffer {
 static BUFFERS: IrqSpinLock<ObjectTable<Buffer, MAX_BUFFERS>> =
     IrqSpinLock::new(ObjectTable::new());
 
-/// A buffer taken from its sender, or a copy made for the receiver.
-#[must_use = "a buffer in transit must be given back if it is not received"]
-pub(super) struct InTransit(ObjectId);
-
 /// Create a zeroed buffer of at least `len` bytes, mapped for the running
 /// task and owned by `space`'s process. `authority` is the node of the
 /// `FrameAllocator` capability that the caller has checked.
@@ -149,14 +145,14 @@ pub fn buffer_count() -> usize {
 
 /// Take the buffer `message` names from the running process, or copy it, and
 /// make `message` carry it. Until it is delivered, `message.buffer.handle` is
-/// the kernel's own name for it. `None` if the message has no buffer.
+/// the kernel's own name for it. Does nothing if the message has no buffer.
 ///
 /// # Errors
 ///
 /// The buffer stays with the sender, and `message` is unchanged.
-pub(super) fn take_for_sending(message: &mut Message) -> Result<Option<InTransit>, IpcError> {
+pub(super) fn take_for_sending(message: &mut Message) -> Result<(), IpcError> {
     if message.buffer.is_null() {
-        return Ok(None);
+        return Ok(());
     }
     let process = registry::current().ok_or(BufferError::NotOwner)?;
     let space = process.capabilities();
@@ -190,21 +186,18 @@ pub(super) fn take_for_sending(message: &mut Message) -> Result<Option<InTransit
         len: range.len,
     };
     message.buffer_mode = BufferMode::MOVE;
-    Ok(Some(InTransit(sent)))
+    Ok(())
 }
 
-/// The message was not received: return a moved buffer to its sender, the
-/// running process, and free a copy. Does nothing if the buffer did arrive,
-/// which is how a call that was received but never answered ends.
-pub(super) fn give_back(InTransit(id): InTransit) {
+/// `message` was not received: return a moved buffer to its sender, the
+/// running process, and free a copy.
+pub(super) fn give_back(message: &Message) {
+    let Some(id) = named_in_transit(message) else {
+        return;
+    };
     let sender_exists = registry::current().is_some();
     let mut table = BUFFERS.lock();
-    let Ok(buffer) = table.get_mut(id) else {
-        return; // received, and released since
-    };
-    if !buffer.custody.is_in_transit() {
-        return; // received
-    }
+    let buffer = table.get_mut(id).expect("held since it was sent");
     match buffer.custody.give_back().filter(|_| sender_exists) {
         Some(owner) => map(&table, id, owner, WindowAccess::ReadWrite)
             .expect("the page tables from its first mapping are kept"),

@@ -346,6 +346,16 @@ EXPECTED_STRINGS=(
     "[OK] 30.6) unmapped memory is not reachable through a stale translation"
     "[OK] Message buffer smoke test complete"
 
+    # Phase 2.4.4 — Capabilities in messages, badges, revocation (ADR-0015)
+    "[OK] 31.1) badge identifies the client; revoking one leaves the other"
+    "[OK] 31.2) only a receiver sets a badge, once; every copy keeps it"
+    "[OK] 31.3) capabilities arrive with the rights asked for, and outlive the sender's"
+    "[OK] 31.4) one capability that cannot be sent: nothing is sent, nothing is lost"
+    "[OK] 31.5) a capability revoked on the way arrives, and is dead"
+    "[OK] 31.6) unwanted, undeliverable and unsent: all or nothing, and nothing leaks"
+    "[OK] 31.7) revoking ends waits, not received calls, and disturbs no one else"
+    "[OK] IPC capability smoke test complete"
+
     # Phase 2.1.4 — Kernel / User Mode Transition
     "Kernel/user mode transition smoke test (Phase 2.1.4)"
     "[OK] 17.1) GDT + TSS loaded (DPL=3 segments active)"
@@ -353,7 +363,7 @@ EXPECTED_STRINGS=(
     "[OK] 17.3) User code + stack pages mapped"
 
     # Phase 2.1.5 — System call interface. The ring-3 program checks every
-    # syscall result itself and exits with code 0 only if all 80 checks
+    # syscall result itself and exits with code 0 only if all 89 checks
     # passed (a non-zero code names the failing check), so this line proves
     # the dispatcher, the error encoding, repeated SYSCALL/SYSRET, and
     # (checks 15-37, ADR-0011) the capability syscalls. It runs as init, so
@@ -361,7 +371,7 @@ EXPECTED_STRINGS=(
     # checks 46-53 creating and closing an endpoint (ADR-0006). In checks
     # 54-70 it talks to a server process, so it is switched out and resumed
     # in its own address space (ADR-0013). In checks 71-81 they exchange
-    # message buffers (ADR-0014).
+    # message buffers (ADR-0014), and in checks 82-90 capabilities (ADR-0015).
     "System call interface smoke test (Phase 2.1.5)"
     "[OK] 18.1) Ring-3 syscall test program loaded"
     "sys_exit: process exited with code 0"

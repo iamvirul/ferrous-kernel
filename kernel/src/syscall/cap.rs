@@ -1,4 +1,4 @@
-//! Capability syscalls (Phase 2.3.3, ADR-0011).
+//! Capability syscalls (ADR-0011, ADR-0015).
 //!
 //! Every handler validates its register arguments first: handle encoding,
 //! rights width, and reserved rights bits. It then derives the caller from
@@ -12,9 +12,13 @@
 //! No handler allocates, takes a user pointer, or returns a kernel object
 //! identity. `cap_info` returns only the object type and rights.
 
+use core::num::NonZeroU64;
+
 use ferrous_syscall::{decode_rights_arg, pack_cap_info, SyscallError, SyscallResult};
 
+use crate::arch::x86_64::cpu::disable_interrupts;
 use crate::cap::{self, CapError, CapHandle, ObjectType, Rights};
+use crate::ipc;
 use crate::task::{registry, ProcessId};
 
 /// Map a capability error to its syscall errno (ADR-0011 §2).
@@ -93,6 +97,20 @@ pub fn sys_cap_derive(handle: u64, rights: u64) -> SyscallResult {
     Ok(child.raw())
 }
 
+/// `sys_cap_derive_endpoint(endpoint, rights, badge) -> new handle` in the
+/// caller's table. Needs `READ` on `endpoint`, and that it has no badge yet
+/// (ADR-0015 §1). Badge 0 means none, so it is `EINVAL`.
+pub fn sys_cap_derive_endpoint(endpoint: u64, rights: u64, badge: u64) -> SyscallResult {
+    let (handle, rights) = (handle_arg(endpoint)?, rights_arg(rights)?);
+    let badge = NonZeroU64::new(badge).ok_or(SyscallError::Invalid)?;
+    let process = caller()?;
+    let child = process
+        .capabilities()
+        .derive_badged(handle, rights, badge)
+        .map_err(errno)?;
+    Ok(child.raw())
+}
+
 /// `sys_cap_delegate(handle, target_pid, rights) -> handle in the target's
 /// table`. Needs `GRANT` on `handle`. An unknown pid is `ESRCH`.
 ///
@@ -114,10 +132,17 @@ pub fn sys_cap_delegate(handle: u64, target_pid: u64, rights: u64) -> SyscallRes
 }
 
 /// `sys_cap_revoke(handle) -> capabilities revoked` (the subtree size).
+///
+/// A task that is waiting in IPC with one of them stops waiting, with
+/// `EBADF` (ADR-0015 §6).
 pub fn sys_cap_revoke(handle: u64) -> SyscallResult {
     let handle = handle_arg(handle)?;
     let process = caller()?;
+    // One scope, so that no message is exchanged with a revoked capability
+    // before the waits end. System calls have interrupts off anyway.
+    let _scope = disable_interrupts();
     let count = process.capabilities().revoke(handle).map_err(errno)?;
+    ipc::end_revoked_waits();
     Ok(count as u64)
 }
 

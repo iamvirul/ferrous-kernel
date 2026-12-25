@@ -9,8 +9,9 @@
 //!   revocation frees a node's whole subtree (ADR-0010).
 //! - [`mint_into`]: the single minting entry point (the audit list for new
 //!   capabilities). Every other capability comes from
-//!   [`CapabilitySpace::derive`] or [`delegate`], so there are no untracked
-//!   copies.
+//!   [`CapabilitySpace::derive`], [`delegate`] or a message
+//!   ([`CapabilitySpace::lend`]), so there are no untracked copies.
+//! - [`CarriedCap`]: a capability on its way in a message (ADR-0015 §3).
 //!
 //! # Authorization path (ADR-0005 §7, ADR-0010 §4)
 //!
@@ -31,6 +32,7 @@ mod smoke;
 
 use alloc::alloc::{alloc, Layout};
 use alloc::boxed::Box;
+use core::num::NonZeroU64;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 pub use derivation_smoke::smoke_test as derivation_smoke_test;
@@ -53,7 +55,8 @@ static DERIVATION_TREE: IrqSpinLock<DerivationTree<DERIVATION_NODES>> =
     IrqSpinLock::new(DerivationTree::new());
 
 /// Number of live derivation nodes, for saturation monitoring. Every live
-/// node is held by a table slot (ADR-0010 §1).
+/// node is held by a table slot (ADR-0010 §1) or a message in transit
+/// (ADR-0015 §3).
 pub fn live_nodes() -> usize {
     DERIVATION_TREE.lock().live_nodes()
 }
@@ -62,14 +65,6 @@ pub fn live_nodes() -> usize {
 /// revoked. For an authority that was checked once and is used again later.
 pub fn is_live(node: NodeId) -> bool {
     DERIVATION_TREE.lock().is_live(node)
-}
-
-/// Whether a new entry is the owner's or was delegated in by another
-/// process (ADR-0011 §4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Origin {
-    Own,
-    Received,
 }
 
 /// The kernel heap could not provide a capability table.
@@ -139,19 +134,8 @@ pub fn delegate(
     dst: &CapabilitySpace,
     rights: Rights,
 ) -> Result<CapHandle, CapError> {
-    let parent = src.lookup_entry(handle)?;
-    // Delegating to another process counts against its received quota;
-    // delegating to yourself is your own entry (ADR-0011 §4).
-    let origin = if src.owner == dst.owner {
-        Origin::Own
-    } else {
-        Origin::Received
-    };
-    let result = if parent.capability().rights().contains(Rights::GRANT) {
-        dst.insert_child(parent, rights, origin)
-    } else {
-        Err(CapError::InsufficientRights)
-    };
+    let lent = src.lend(handle, rights)?;
+    let result = dst.store(lent);
     match result {
         Ok(copy) => log::trace!(
             "cap.delegate from pid={} handle={:#x} to pid={} handle={:#x} rights={:#x}",
@@ -166,9 +150,33 @@ pub fn delegate(
     result
 }
 
+/// A capability on its way from one process to another, held by a message
+/// and by no table (ADR-0015 §3).
+///
+/// It is a child of the sender's capability, so revoking that kills it. It
+/// does not depend on the sender in any other way.
+///
+/// Not `Copy`: whoever has it must [`store`](CapabilitySpace::store) or
+/// [`release`](Self::release) it, once, or its derivation node is lost.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use = "dropping this leaks its derivation node"]
+pub struct CarriedCap {
+    capability: Capability,
+    node: NodeId,
+    sender: ProcessId,
+}
+
+impl CarriedCap {
+    /// It did not arrive.
+    pub fn release(self) {
+        // A dead node needs no release.
+        let _ = DERIVATION_TREE.lock().release(self.node);
+    }
+}
+
 /// Build a fresh capability table directly in heap memory.
 ///
-/// `Box::new` would build the 8 KiB table on the stack first in debug
+/// `Box::new` would build the 12 KiB table on the stack first in debug
 /// builds, and `Box::new_uninit` aborts on allocation failure, so the table
 /// is allocated by hand and each slot is written in place (ADR-0005 §4).
 ///
@@ -177,7 +185,7 @@ pub fn delegate(
 /// [`OutOfMemory`] if the heap cannot satisfy the allocation.
 fn new_table() -> Result<Box<CapabilityTable>, OutOfMemory> {
     let layout = Layout::new::<CapabilityTable>();
-    // SAFETY: `layout` has non-zero size (the table is 8 KiB).
+    // SAFETY: `layout` has non-zero size (the table is 12 KiB).
     let raw = unsafe { alloc(layout) };
     if raw.is_null() {
         return Err(OutOfMemory);
@@ -252,11 +260,11 @@ impl CapabilitySpace {
         needed: Rights,
     ) -> Result<ObjectRef, CapError> {
         self.check_entry(handle, expected, needed)
-            .map(|(object, _)| object)
+            .map(|entry| entry.capability().object())
     }
 
-    /// [`check`](Self::check), returning the capability's node as well, so
-    /// that [`is_live`] can tell later whether it still stands.
+    /// [`check`](Self::check), returning the whole entry: with its node,
+    /// [`is_live`] can tell later whether the capability still stands.
     ///
     /// # Errors
     ///
@@ -266,13 +274,57 @@ impl CapabilitySpace {
         handle: CapHandle,
         expected: ObjectType,
         needed: Rights,
-    ) -> Result<(ObjectRef, NodeId), CapError> {
+    ) -> Result<CapEntry, CapError> {
         let entry = self.lookup_entry(handle)?;
         let result = entry.capability().require(expected, needed);
         if let Err(error) = result {
             self.deny("check", handle, error);
         }
-        result.map(|object| (object, entry.node()))
+        result.map(|_| entry)
+    }
+
+    /// Make the copy of the capability `handle` names that a message or a
+    /// delegation takes to another process, with `rights`. Needs
+    /// [`Rights::GRANT`], because authority leaves the process.
+    ///
+    /// # Errors
+    ///
+    /// Any lookup error, [`CapError::InsufficientRights`] without `GRANT` or
+    /// if `rights ⊄` its own, or [`CapError::TreeFull`].
+    pub fn lend(&self, handle: CapHandle, rights: Rights) -> Result<CarriedCap, CapError> {
+        let source = self.lookup_entry(handle)?;
+        let lent = source
+            .capability()
+            .require(source.capability().object_type(), Rights::GRANT)
+            .and_then(|_| self.child_of(source, |cap| cap.child(rights)));
+        if let Err(error) = lent {
+            self.deny("lend", handle, error);
+        }
+        lent
+    }
+
+    /// Store a capability that has arrived. One from another process counts
+    /// against the received quota (ADR-0011 §4).
+    ///
+    /// If it was revoked on the way it is stored all the same, and fails with
+    /// [`CapError::Revoked`] when used, as it would if the revocation had
+    /// come a moment later (ADR-0015 §3).
+    ///
+    /// # Errors
+    ///
+    /// [`CapError::TableFull`] or [`CapError::ReceiveQuotaFull`]; it is
+    /// released.
+    pub fn store(&self, arrived: CarriedCap) -> Result<CapHandle, CapError> {
+        let CarriedCap {
+            capability,
+            node,
+            sender,
+        } = arrived;
+        self.insert_entry(if sender == self.owner {
+            CapEntry::new(capability, node)
+        } else {
+            CapEntry::received(capability, node)
+        })
     }
 
     /// Remove every capability to `object` from this table. Descendants in
@@ -293,15 +345,40 @@ impl CapabilitySpace {
     /// Any lookup error, [`CapError::InsufficientRights`] on escalation,
     /// [`CapError::TreeFull`] or [`CapError::TableFull`].
     pub fn derive(&self, handle: CapHandle, rights: Rights) -> Result<CapHandle, CapError> {
+        self.derive_as(handle, |cap| cap.child(rights))
+    }
+
+    /// [`derive`](Self::derive) from an endpoint capability, giving the child
+    /// `badge` (ADR-0015 §1).
+    ///
+    /// # Errors
+    ///
+    /// As [`derive`](Self::derive), plus those of
+    /// [`Capability::badged_child`].
+    pub fn derive_badged(
+        &self,
+        handle: CapHandle,
+        rights: Rights,
+        badge: NonZeroU64,
+    ) -> Result<CapHandle, CapError> {
+        self.derive_as(handle, |cap| cap.badged_child(rights, badge))
+    }
+
+    fn derive_as(
+        &self,
+        handle: CapHandle,
+        child: impl FnOnce(Capability) -> Result<Capability, CapError>,
+    ) -> Result<CapHandle, CapError> {
         let parent = self.lookup_entry(handle)?;
-        let result = self.insert_child(parent, rights, Origin::Own);
+        let result = self
+            .child_of(parent, child)
+            .and_then(|child| self.store(child));
         match result {
             Ok(child) => log::trace!(
-                "cap.derive pid={} handle={:#x} -> {:#x} rights={:#x}",
+                "cap.derive pid={} handle={:#x} -> {:#x}",
                 self.owner,
                 handle.raw(),
-                child.raw(),
-                rights.bits()
+                child.raw()
             ),
             Err(error) => self.deny("derive", handle, error),
         }
@@ -404,24 +481,19 @@ impl CapabilitySpace {
         result
     }
 
-    /// Create a child of `parent` with `rights` and store it here. Rolls the
-    /// node back if the table (or its received quota) is full.
-    fn insert_child(
+    /// The capability that `child` makes of `parent`, with a node below it.
+    fn child_of(
         &self,
         parent: CapEntry,
-        rights: Rights,
-        origin: Origin,
-    ) -> Result<CapHandle, CapError> {
-        if !parent.capability().rights().contains(rights) {
-            return Err(CapError::InsufficientRights);
-        }
-        let cap = new_capability(parent.capability().object(), rights)?;
+        child: impl FnOnce(Capability) -> Result<Capability, CapError>,
+    ) -> Result<CarriedCap, CapError> {
+        let capability = child(parent.capability())?;
         let node = DERIVATION_TREE.lock().create_child(parent.node())?;
-        let entry = match origin {
-            Origin::Own => CapEntry::new(cap, node),
-            Origin::Received => CapEntry::received(cap, node),
-        };
-        self.insert_entry(entry)
+        Ok(CarriedCap {
+            capability,
+            node,
+            sender: self.owner,
+        })
     }
 
     /// Store `entry`, sweeping revoked entries before giving up on a full
