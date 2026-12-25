@@ -277,7 +277,7 @@ EXPECTED_STRINGS=(
 
     # Phase 2.3.1 — capability data structures (ADR-0005)
     "Capability data structure smoke test (Phase 2.3.1)"
-    "[OK] 24.1) table built in place on the heap (256 slots, 8192 bytes); new process has 0 capabilities"
+    "[OK] 24.1) table built in place on the heap (256 slots, 12288 bytes); new process has 0 capabilities"
     "[OK] 24.2) insert/check round trip; wrong type and missing rights denied"
     "[OK] 24.3) null handle and slot 0 are inert"
     "[OK] 24.4) stale handle rejected after slot reuse (slot 1: generation 1 -> 2)"
@@ -297,7 +297,7 @@ EXPECTED_STRINGS=(
     "[OK] 26.1) registry: monotonic pids, lookup, unregister, no reuse"
     "[OK] 26.2) caller from the scheduler: kernel task has no capabilities; set_owner works"
     "[OK] 26.3) received quota: delegation 129 refused (EMFILE); target still derives; revoking reopens it"
-    "[OK] 26.4) all 13 capability errors map to their errnos"
+    "[OK] 26.4) all 14 capability errors map to their errnos"
     "[OK] 26.5) handlers validate arguments; a revoked handle is EBADF for remove and delegate"
     "[OK] 26.6) node pool: 4096 derive-and-remove rounds leave it unchanged"
     "[OK] 26.7) a kernel task cannot use a registered process's live capability"

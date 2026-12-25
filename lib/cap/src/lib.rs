@@ -10,7 +10,7 @@
 //!
 //! | Item | Purpose |
 //! |------|---------|
-//! | [`Capability`] | Kernel-only value: typed object reference + rights |
+//! | [`Capability`] | Kernel-only value: typed object reference + rights, and a badge for endpoints |
 //! | [`ObjectRef`] / [`ObjectId`] / [`ObjectType`] | What a capability names |
 //! | [`ObjectTable`] | Generation-checked storage for one kind of object (ADR-0006) |
 //! | [`Rights`] | Fixed rights bits with per-type validity masks |
@@ -88,11 +88,14 @@ pub enum CapError {
     /// The target table already holds its quota of capabilities delegated
     /// in by other processes (ADR-0011 §4).
     ReceiveQuotaFull = 12,
+    /// The endpoint capability has a badge, which cannot be changed
+    /// (ADR-0015 §1).
+    AlreadyBadged = 13,
 }
 
 impl CapError {
     /// Number of variants; sizes per-error counters.
-    pub const COUNT: usize = 13;
+    pub const COUNT: usize = 14;
 
     /// Every variant, in discriminant order (`ALL[e.index()] == e`).
     pub const ALL: [CapError; Self::COUNT] = [
@@ -109,6 +112,7 @@ impl CapError {
         CapError::Revoked,
         CapError::TreeFull,
         CapError::ReceiveQuotaFull,
+        CapError::AlreadyBadged,
     ];
 
     /// Dense index in `0..COUNT`, for per-error counters.
