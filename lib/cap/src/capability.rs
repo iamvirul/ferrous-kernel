@@ -146,11 +146,14 @@ impl Capability {
         if !device.is_hardware() {
             return Err(CapError::WrongType);
         }
-        let everything = Rights::READ.union(Rights::WRITE);
+        let to_use = match device {
+            ObjectRef::Irq { .. } => Rights::READ.union(Rights::CONTROL),
+            _ => Rights::READ.union(Rights::WRITE),
+        };
         let rights = if self.rights.contains(Rights::GRANT) {
-            everything.union(Rights::GRANT)
+            to_use.union(Rights::GRANT)
         } else {
-            everything
+            to_use
         };
         Self::new(device, rights)
     }
@@ -294,6 +297,13 @@ mod tests {
         assert_eq!(refused, Err(CapError::WrongType));
 
         let all = Capability::new(devices, Rights::WRITE).unwrap();
+        let line = ObjectRef::Irq { line: 4 };
+        let opened = all.opened_device(line).unwrap();
+        let wait_and_acknowledge = Rights::READ | Rights::CONTROL;
+        assert_eq!(
+            (opened.object(), opened.rights()),
+            (line, wait_and_acknowledge)
+        );
         for object in [EP, ObjectRef::DebugLog, devices] {
             assert_eq!(all.opened_device(object), Err(CapError::WrongType));
         }

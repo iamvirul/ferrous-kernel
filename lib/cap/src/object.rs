@@ -95,7 +95,10 @@ impl ObjectRef {
 
     /// `true` for I/O ports and device memory: what can be attached.
     pub const fn is_hardware(&self) -> bool {
-        matches!(self, ObjectRef::IoPortRange(_) | ObjectRef::DeviceMemory(_))
+        matches!(
+            self,
+            ObjectRef::IoPortRange(_) | ObjectRef::DeviceMemory(_) | ObjectRef::Irq { .. }
+        )
     }
 }
 
