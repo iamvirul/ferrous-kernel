@@ -116,8 +116,9 @@ pub fn cap_derive_part(handle: Handle, rights: Rights, skip: u64, count: u64) ->
 /// address of the first byte. Needs `READ` and `WRITE` for ports, and `READ`
 /// for device memory, which can be written to only with `WRITE`.
 ///
-/// It ends when the capability is removed or revoked. After that, touching the
-/// hardware ends the program.
+/// It ends when this capability is removed, or it or one it was copied from is
+/// revoked. After that, touching the hardware ends the program, unless another
+/// capability that it has attached covers the same port.
 pub fn io_attach(handle: Handle) -> Result<u64> {
     call(SyscallNumber::IoAttach, [handle.0, 0, 0, 0, 0])
 }

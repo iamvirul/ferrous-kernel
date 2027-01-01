@@ -47,8 +47,8 @@ What is unsettled:
 **Decision:**
 > A capability can name a range of **I/O ports** or of **device memory pages**. A copy can be made for a
 > **part** of the range, never for more. Holding one opens nothing: a process **attaches** it, and from
-> then on its program uses the hardware without the kernel. **Revoking or removing the capability
-> detaches it before the system call returns.**
+> then on its program uses the hardware without the kernel. **When that capability is revoked or
+> removed, it is detached before the system call returns.**
 
 ### 1. The capabilities
 
@@ -114,10 +114,17 @@ There can be 64 attachments in the whole system (`ENFILE` beyond that).
 
 **An attachment exists only while the capability it was made with is live.**
 
-- `sys_cap_revoke` and `sys_cap_remove` end every attachment whose derivation node is dead, in the same
-  interrupt-disabled scope and **before they return**. That covers every process that held a copy.
-- The next access ends the program, with #GP for a port and #PF for device memory. It can be expected,
-  for example, by whoever restarts the driver.
+- **`sys_cap_revoke`** ends the attachments made with the capability *and with every copy of it*, in any
+  process. This is how a parent takes hardware back.
+- **`sys_cap_remove`** ends only what the caller attached with that very capability. Copies that it passed
+  on stay live (ADR-0010), and so do their attachments.
+- Both do so in the same interrupt-disabled scope and **before they return**, by ending every attachment
+  whose derivation node is dead.
+- After that, an access ends the program, with #GP for a port and #PF for device memory, **unless another
+  live attachment of the same process still allows it**. A port can be in two attached ranges; it is
+  denied when the last of them is gone. Device memory has an address of its own for each attachment,
+  which faults from then on, until the process attaches something else that gets the same address. The
+  fault can be expected, for example, by whoever restarts the driver.
 - A process's attachments end with it. That comes *before* its address space is freed, because the pages
   do not belong to the frame allocator.
 - #107 suggests that the driver be told first, so that it can stop. That is up to whoever revokes: send a

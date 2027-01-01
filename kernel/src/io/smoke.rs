@@ -273,6 +273,30 @@ fn access_ends(parent: &Parent) {
     assert_eq!(driver.last(&at_once), GENERAL_PROTECTION);
     sys_cap_revoke(scratch).expect("revoke");
 
+    // A port in two attached ranges stays open until both are gone.
+    let wide = parent.hold(ports(SCRATCH - 1, 2), USE_AND_GRANT);
+    let scratch = parent.hold(ports(SCRATCH, 1), USE_AND_GRANT);
+    for only_in_wide in [true, false] {
+        let driver = Driver::start(parent);
+        for handle in [wide, scratch] {
+            let attach = with_cap(orders::ATTACH, handle, USE);
+            driver.ask(&attach).expect("attach");
+        }
+        assert_eq!(attachment_count(), 2);
+        // The wide one, which came first.
+        let gives_up = order(orders::REMOVE, FIRST_RECEIVED);
+        driver.ask(&gives_up).expect("its own");
+        driver.ask(&read).expect("the other range has it");
+        let end = if only_in_wide {
+            driver.last(&order(orders::READ_PORT, u64::from(SCRATCH) - 1))
+        } else {
+            assert_eq!(sys_cap_revoke(scratch), Ok(2));
+            driver.last(&read)
+        };
+        assert_eq!(end, GENERAL_PROTECTION);
+    }
+    sys_cap_revoke(wide).expect("revoke");
+
     // The parent gives up its own. The driver's is not affected.
     let scratch = parent.hold(ports(SCRATCH, 1), USE_AND_GRANT);
     let driver = Driver::start(parent);

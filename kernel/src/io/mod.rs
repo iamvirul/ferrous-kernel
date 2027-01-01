@@ -97,8 +97,8 @@ pub fn attachment_count() -> usize {
 /// Let the running process use the hardware that `handle` names. Returns the
 /// first port, or the address at which the device memory is mapped.
 ///
-/// Doing so again returns the same. It ends when the capability is removed or
-/// revoked, or with the process.
+/// Doing so again returns the same. It ends when this capability is removed, or
+/// it or one it was derived from is revoked, or with the process.
 ///
 /// # Errors
 ///
@@ -214,7 +214,8 @@ fn ports_of(pid: ProcessId) -> PortSet {
 }
 
 /// End every attachment whose capability is no longer live. When this returns,
-/// no program can reach that hardware any more.
+/// no program can reach hardware through them any more. A port that another live
+/// attachment of the process covers stays open to it.
 ///
 /// For whoever has just revoked or removed a capability, in the same
 /// interrupt-disabled scope.

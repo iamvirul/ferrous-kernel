@@ -18,8 +18,10 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The CPU enforces it: an I/O permission bitmap in the TSS that follows the running task,
   and device memory mapped uncached and never executable. The kernel now enables
   no-execute pages, and refuses to run on a CPU without them
-- Revoking or removing the capability ends the access before the system call returns. The
-  next access ends the program, and nothing else
+- Revoking a capability ends the access of everyone who attached it or a copy of it, before
+  the system call returns. Removing one ends only the caller's own; copies that were passed
+  on keep working
+- An access that no live attachment allows ends the program, and nothing else
 - `ferrous_userspace::port`, for drivers
 - No program is given any hardware yet: that is #108
 - Boot self-test 33.1–33.7, in which an ordinary program is the driver

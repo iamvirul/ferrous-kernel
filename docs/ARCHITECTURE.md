@@ -474,7 +474,7 @@ Ferrous provides a capability-based system call interface:
 **Registers** ([ADR-0016](adr/ADR-0016-driver-hardware-access.md), `kernel/src/io/`, Phase 3.1.1):
 - A capability names a range of I/O ports or of device memory pages. `sys_cap_derive_part` (21) makes one for a part of it, never for more
 - `sys_io_attach` (22) lets the calling process use it. After that, its program accesses the registers directly, and the CPU enforces the limits: ports with the I/O permission bitmap in the TSS, which follows the running task, and device memory with page tables, uncached and never executable
-- Revoking or removing the capability ends the access before the system call returns. The next one ends the program
+- Revoking a capability ends the access of everyone who attached it or a copy of it, before the system call returns. Removing one ends only the caller's own; copies that were passed on keep working. An access that no live attachment allows ends the program
 - Every attachment and its end is logged (`io.attach`, `io.detach`). Single register accesses are not, because the kernel does not see them
 - No program holds such a capability yet. Which devices exist, and who gets them first, is #108
 
