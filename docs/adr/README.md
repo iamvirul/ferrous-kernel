@@ -97,7 +97,7 @@ ADRs have the following statuses:
 | ADR-0013 | [Synchronous Send, Receive and Call](ADR-0013-synchronous-send-receive-call.md) | Accepted | 2026-12-22 |
 | ADR-0014 | [Message Buffers](ADR-0014-message-buffers.md) | Accepted | 2026-12-23 |
 | ADR-0015 | [Capabilities in Messages and Endpoint Badges](ADR-0015-ipc-capabilities.md) | Accepted | 2026-12-25 |
-| ADR-0016 | [Hardware Access for Drivers](ADR-0016-driver-hardware-access.md) | Proposed | 2027-01-01 |
+| ADR-0016 | [Hardware Access for Drivers](ADR-0016-driver-hardware-access.md) | Accepted | 2027-01-01 |
 
 ---
 

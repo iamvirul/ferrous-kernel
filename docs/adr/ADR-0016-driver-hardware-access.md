@@ -1,6 +1,6 @@
 # ADR-0016: Hardware Access for Drivers
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Date:** 2027-01-01  
 **Deciders:** iamvirul  
 **Tags:** phase-3, drivers, capabilities, security, memory, syscalls
@@ -300,6 +300,7 @@ would need another way to the program. Receiving a message could fail for lack o
 ## Status History
 
 - 2027-01-01: Created (Status: Proposed), with the implementation.
+- 2027-01-01: Accepted (PR #198), which also contains the implementation.
 
   Validated in QEMU in debug and release builds, with 256 MiB and 4 GiB, by boot checks 33.1–33.7. In
   them, an ordinary program uses a real port, the scratch register of the serial port. For device memory,
@@ -323,5 +324,5 @@ would need another way to the program. Receiving a message could fail for lack o
 ## Approval
 
 - **Proposed by:** iamvirul on 2027-01-01
-- **Accepted by:** —
+- **Accepted by:** iamvirul on 2027-01-01 (PR #198)
 - **Reviewed by:** —

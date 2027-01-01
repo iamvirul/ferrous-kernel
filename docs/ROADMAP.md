@@ -242,7 +242,7 @@ Every milestone must advance these core goals:
 
 | ADR | Title | Status |
 |-----|-------|--------|
-| ADR-0016 | [Hardware Access for Drivers](adr/ADR-0016-driver-hardware-access.md) | Proposed |
+| ADR-0016 | [Hardware Access for Drivers](adr/ADR-0016-driver-hardware-access.md) | Accepted |
 
 ### Milestones
 
