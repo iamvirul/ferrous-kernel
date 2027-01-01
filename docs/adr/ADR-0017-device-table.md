@@ -1,6 +1,6 @@
 # ADR-0017: The Device Table, and Who Gets Hardware First
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Date:** 2027-01-01  
 **Deciders:** iamvirul  
 **Tags:** phase-3, drivers, capabilities, security, acpi, syscalls
@@ -261,6 +261,7 @@ possibly as a driver itself.
 ## Status History
 
 - 2027-01-01: Created (Status: Proposed), with the implementation.
+- 2027-01-01: Accepted (PR #199), which also contains the implementation.
 
   Validated in QEMU in debug and release builds, with 256 MiB, 512 MiB and 4 GiB, by boot checks
   34.1–34.5. In them, a driver uses the real serial port and the real screen, which init opened. All four
@@ -285,5 +286,5 @@ possibly as a driver itself.
 ## Approval
 
 - **Proposed by:** iamvirul on 2027-01-01
-- **Accepted by:** —
+- **Accepted by:** iamvirul on 2027-01-01 (PR #199)
 - **Reviewed by:** —
