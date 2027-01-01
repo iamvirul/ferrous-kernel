@@ -18,8 +18,8 @@ use ferrous_syscall::{decode_rights_arg, pack_cap_info, SyscallError, SyscallRes
 
 use crate::arch::x86_64::cpu::disable_interrupts;
 use crate::cap::{self, CapError, CapHandle, ObjectType, Rights};
-use crate::ipc;
 use crate::task::{registry, ProcessId};
+use crate::{io, ipc};
 
 /// Map a capability error to its syscall errno (ADR-0011 §2).
 ///
@@ -134,26 +134,32 @@ pub fn sys_cap_delegate(handle: u64, target_pid: u64, rights: u64) -> SyscallRes
 /// `sys_cap_revoke(handle) -> capabilities revoked` (the subtree size).
 ///
 /// A task that is waiting in IPC with one of them stops waiting, with
-/// `EBADF` (ADR-0015 §6).
+/// `EBADF` (ADR-0015 §6). Hardware that is in use with one of them can no
+/// longer be reached when this returns (ADR-0016 §4).
 pub fn sys_cap_revoke(handle: u64) -> SyscallResult {
     let handle = handle_arg(handle)?;
     let process = caller()?;
     // One scope, so that no message is exchanged with a revoked capability
-    // before the waits end. System calls have interrupts off anyway.
+    // before the waits end, and no driver runs before its access does. System
+    // calls have interrupts off anyway.
     let _scope = disable_interrupts();
     let count = process.capabilities().revoke(handle).map_err(errno)?;
     ipc::end_revoked_waits();
+    io::detach_revoked();
     Ok(count as u64)
 }
 
 /// `sys_cap_remove(handle) -> 0`: delete the caller's copy; descendants
 /// survive. A revoked handle is `EBADF` (and reclaimed), like everywhere
-/// else, so the result does not depend on call order (ADR-0011 §5).
+/// else, so the result does not depend on call order (ADR-0011 §5). Hardware
+/// that the caller uses with it is detached (ADR-0016 §4).
 pub fn sys_cap_remove(handle: u64) -> SyscallResult {
     let handle = handle_arg(handle)?;
     let process = caller()?;
     let space = process.capabilities();
+    let _scope = disable_interrupts();
     space.lookup(handle).map_err(errno)?;
     space.remove(handle).map_err(errno)?;
+    io::detach_revoked();
     Ok(0)
 }

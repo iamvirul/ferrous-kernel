@@ -1,5 +1,9 @@
 //! Task State Segment (TSS) for x86-64.
 
+use core::mem::{offset_of, size_of};
+
+use ferrous_cap::{PortBitmap, PortSet};
+
 /// The 64-bit Task State Segment (TSS).
 ///
 /// In 64-bit mode, hardware task switching is no longer supported, but the TSS
@@ -8,8 +12,8 @@
 ///    level changes (e.g., an interrupt arriving while executing in Ring 3).
 /// 2. The Interrupt Stack Table (IST) pointers (`IST1` through `IST7`) for
 ///    handling critical exceptions (like Double Fault) on known-good stacks.
-/// 3. The I/O Port Bitmap offset.
-#[derive(Debug, Clone, Copy)]
+/// 3. The I/O permission bitmap, which says which ports a program in Ring 3
+///    may access (ADR-0016 §3).
 #[repr(C, packed)]
 pub struct TaskStateSegment {
     reserved_1: u32,
@@ -24,9 +28,20 @@ pub struct TaskStateSegment {
     pub ist: [u64; 7],
     reserved_3: u64,
     reserved_4: u16,
-    /// I/O Map Base Address (offset from TSS base).
-    pub iopb_offset: u16,
+    /// I/O Map Base Address (offset from TSS base): [`NO_PORTS`] or
+    /// [`PORTS_IN_BITMAP`].
+    iopb_offset: u16,
+    io_permissions: PortBitmap,
 }
+
+/// An offset outside the segment: the CPU denies every port, without looking
+/// at the bitmap.
+const NO_PORTS: u16 = size_of::<TaskStateSegment>() as u16;
+/// The CPU looks at the bitmap.
+const PORTS_IN_BITMAP: u16 = offset_of!(TaskStateSegment, io_permissions) as u16;
+
+const _: () = assert!(PORTS_IN_BITMAP == 104, "the architecture's layout");
+const _: () = assert!(size_of::<TaskStateSegment>() <= u16::MAX as usize);
 
 /// IST index (1-based, as encoded in an IDT gate) used for NMI delivery.
 ///
@@ -48,9 +63,29 @@ impl TaskStateSegment {
             ist: [0; 7],
             reserved_3: 0,
             reserved_4: 0,
-            // Point the IOPB offset past the end of the TSS to deny all I/O
-            // port access from user mode.
-            iopb_offset: core::mem::size_of::<Self>() as u16,
+            iopb_offset: NO_PORTS,
+            // Denies everything too.
+            io_permissions: PortBitmap::new(),
         }
+    }
+
+    /// Allow exactly `ports` in Ring 3. `loaded` is what the bitmap allows now,
+    /// and is kept up to date.
+    ///
+    /// Most tasks have no ports. For them only the offset changes, and the
+    /// bitmap stays as it is for the next one that has. Returns whether the
+    /// bitmap changed.
+    pub fn allow_ports(&mut self, loaded: &mut PortSet, ports: &PortSet) -> bool {
+        if ports.is_empty() {
+            self.iopb_offset = NO_PORTS;
+            return false;
+        }
+        let changed = loaded != ports;
+        if changed {
+            self.io_permissions.replace(loaded, ports);
+            *loaded = *ports;
+        }
+        self.iopb_offset = PORTS_IN_BITMAP;
+        changed
     }
 }

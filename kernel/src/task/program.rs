@@ -350,11 +350,13 @@ fn end(process: &Process, status: ExitStatus) {
         .expect("a process ends once");
     crate::ipc::close_owned_by(pid);
     crate::ipc::buffer::release_owned_by(pid);
+    crate::io::detach_all_of(pid);
     let memory = process.memory().lock().take();
     if let Some(mut memory) = memory {
         scheduler::leave_address_space();
         // SAFETY: interrupts are off. The process has one task, the running
-        // one, which has just left the space. Its buffers are gone.
+        // one, which has just left the space. Its buffers and device memory
+        // are gone.
         unsafe { memory.space.destroy() };
     }
     process.capabilities().remove_all();

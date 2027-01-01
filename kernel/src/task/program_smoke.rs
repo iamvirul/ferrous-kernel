@@ -30,6 +30,7 @@ use super::registry::{self, registered, MAX_PROCESSES};
 use super::{Process, ProcessId, TaskState};
 use crate::arch::x86_64::cpu::disable_interrupts;
 use crate::cap::{live_nodes, mint_into, CapError, CapHandle, ObjectRef, Rights};
+use crate::io::attachment_count;
 use crate::ipc::buffer::buffer_count;
 use crate::ipc::{
     call, create_endpoint, endpoint_count, free_frames, receive_with, reply, Accept, IpcError,
@@ -45,29 +46,30 @@ use crate::sync::IrqSpinLock;
 use crate::syscall::cap::sys_cap_delegate;
 use crate::syscall::ipc::{sys_buffer_address, sys_buffer_create, sys_buffer_release};
 
-mod orders {
+pub(crate) mod orders {
     include!("../../../userspace/probe/src/orders.rs");
 }
 
-static PROBE: &[u8] = include_bytes!(env!("FERROUS_PROBE_ELF"));
+pub(crate) static PROBE: &[u8] = include_bytes!(env!("FERROUS_PROBE_ELF"));
 static FRESH: &[u8] = include_bytes!(env!("FERROUS_FRESH_ELF"));
 
 /// The parent of the programs, and the endpoint they call.
-struct Parent {
-    party: Party,
+pub(crate) struct Parent {
+    pub(crate) party: Party,
     endpoint: CapHandle,
 }
 
 /// Everything a program can use up.
-type Resources = (usize, usize, usize, usize, usize);
+type Resources = (usize, usize, usize, usize, usize, usize);
 
-fn resources() -> Resources {
+pub(crate) fn resources() -> Resources {
     (
         free_frames(),
         live_nodes(),
         registered(),
         endpoint_count(),
         buffer_count(),
+        attachment_count(),
     )
 }
 
@@ -80,10 +82,7 @@ pub fn smoke_test() {
     log::info!("Program smoke test (Phase 2.5.2)");
     let kernel_root = active_pml4_phys();
     let before = resources();
-    let party = Party::new();
-    let endpoint = create_endpoint(party.process.capabilities()).expect("endpoint");
-    let parent = Parent { party, endpoint };
-    act_as(parent.party.process.id);
+    let parent = Parent::new();
 
     yield_and_exit(&parent);
     crashes(&parent);
@@ -94,11 +93,7 @@ pub fn smoke_test() {
     failed_starts(&parent);
     collecting(&parent);
 
-    act_as(KERNEL);
-    // SAFETY: the kernel's own root, which boot has always run on.
-    unsafe { adopt_address_space(kernel_root) };
-    // SAFETY: boot has left the party, and it never had another task.
-    unsafe { parent.party.destroy() };
+    parent.leave(kernel_root);
     assert_eq!(resources(), before, "everything came back");
 
     let deepest = deepest_user_task_stack();
@@ -276,7 +271,7 @@ fn programs_start_programs(parent: &Parent) {
 /// Frames taken out of circulation, as runs of neighbours: a list of every
 /// frame would not fit into the kernel heap on a machine with much memory.
 #[derive(Default)]
-struct TakenFrames {
+pub(crate) struct TakenFrames {
     /// First frame number and length of each run.
     runs: Vec<(u64, u64)>,
 }
@@ -298,6 +293,20 @@ impl TakenFrames {
             self.runs.pop();
         }
         Some(frame)
+    }
+
+    /// Take frames, or give them back, until `count` are free.
+    pub(crate) fn leave(&mut self, count: usize) {
+        let _interrupts_off = disable_interrupts();
+        // SAFETY (both): interrupts are off, and each frame that is freed was
+        // allocated here and never used.
+        while free_frames() > count {
+            self.push(unsafe { frame_allocator::allocate() }.expect("a frame"));
+        }
+        while free_frames() < count {
+            let Some(frame) = self.pop() else { break };
+            unsafe { frame_allocator::deallocate(frame) };
+        }
     }
 }
 
@@ -340,21 +349,9 @@ fn failed_starts(parent: &Parent) {
 
     // Let memory run out at every single allocation in turn.
     let mut taken = TakenFrames::default();
-    let mut take_or_leave = |leave: usize| {
-        let _interrupts_off = disable_interrupts();
-        // SAFETY (both): interrupts are off, and each frame that is freed was
-        // allocated here and never used.
-        while free_frames() > leave {
-            taken.push(unsafe { frame_allocator::allocate() }.expect("a frame"));
-        }
-        while free_frames() < leave {
-            let Some(frame) = taken.pop() else { break };
-            unsafe { frame_allocator::deallocate(frame) };
-        }
-    };
     let mut needed = 0;
     let child = loop {
-        take_or_leave(needed);
+        taken.leave(needed);
         match start(PROBE) {
             Ok(child) => break child,
             Err(error) => {
@@ -364,7 +361,7 @@ fn failed_starts(parent: &Parent) {
             }
         }
     };
-    take_or_leave(before.0);
+    taken.leave(before.0);
     drop(taken);
     order_exit_and_collect(parent, child);
     unchanged("no frames");
@@ -503,8 +500,26 @@ const TAKE_CAPS: Accept = Accept {
 };
 
 impl Parent {
+    /// Let boot act as a new process. It stays in the kernel's address space.
+    pub(crate) fn new() -> Self {
+        let party = Party::new();
+        let endpoint = create_endpoint(party.process.capabilities()).expect("endpoint");
+        act_as(party.process.id);
+        Self { party, endpoint }
+    }
+
+    /// Let boot be the kernel again, in the address space with root
+    /// `kernel_root`, and end the process.
+    pub(crate) fn leave(self, kernel_root: u64) {
+        act_as(KERNEL);
+        // SAFETY: the kernel's own root, which boot has always run on.
+        unsafe { adopt_address_space(kernel_root) };
+        // SAFETY: boot has left the party, and it never had another task.
+        unsafe { self.party.destroy() };
+    }
+
     /// Start the program in `image` with a send-only gift.
-    fn start(&self, image: &[u8]) -> Arc<Process> {
+    pub(crate) fn start(&self, image: &[u8]) -> Arc<Process> {
         self.start_as_child_of(&self.party.process, image)
     }
 
@@ -516,9 +531,14 @@ impl Parent {
     }
 
     /// Answer the call of the probe that asks first.
-    fn give_order(&self, order: &Message) {
-        receive_with(self.endpoint_id(), Accept::NOTHING, || true).expect("a probe asks");
+    pub(crate) fn give_order(&self, order: &Message) {
+        self.hear();
         reply(order).expect("it waits");
+    }
+
+    /// Receive the call of the probe that asks first.
+    pub(crate) fn hear(&self) -> Message {
+        receive_with(self.endpoint_id(), Accept::NOTHING, || true).expect("a probe asks")
     }
 
     /// Start a probe, give it `order`, and wait for its end.
@@ -548,7 +568,7 @@ impl Parent {
     }
 }
 
-fn order(label: u64, word: u64) -> Message {
+pub(crate) fn order(label: u64, word: u64) -> Message {
     Message {
         label,
         word_count: 1,

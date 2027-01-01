@@ -272,6 +272,7 @@ jobs:
             # panics (scripts/verify-boot.sh lists them), and init ended as it
             # should.
             "[OK] Program smoke test complete"
+            "[OK] Driver hardware access smoke test complete"
             "init has shut the system down"
             "system halted"
           )

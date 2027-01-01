@@ -18,6 +18,11 @@
 //!  6,7  │  0x0030  │ TSS descriptor (takes two slots in 64-bit mode)
 //! ```
 
+use core::sync::atomic::{AtomicU64, Ordering};
+
+use ferrous_cap::PortSet;
+
+use super::cpu::InterruptGuard;
 use super::tss::TaskStateSegment;
 
 // ---------------------------------------------------------------------------
@@ -90,6 +95,29 @@ pub struct Gdt {
 }
 
 pub static mut TSS: TaskStateSegment = TaskStateSegment::new();
+
+/// The ports that the bitmap in [`TSS`] allows.
+static mut LOADED_PORTS: PortSet = PortSet::EMPTY;
+/// How often that has changed, for monitoring.
+static PORT_BITMAP_LOADS: AtomicU64 = AtomicU64::new(0);
+
+/// Allow exactly `ports` in Ring 3, from now on (ADR-0016 §3).
+pub fn allow_ports(ports: &PortSet, _irq: &InterruptGuard) {
+    // SAFETY: interrupts are disabled on the only CPU, and nothing else holds
+    // a reference to either. The CPU reads the bitmap only in Ring 3.
+    let changed = unsafe {
+        let tss = &mut *core::ptr::addr_of_mut!(TSS);
+        tss.allow_ports(&mut *core::ptr::addr_of_mut!(LOADED_PORTS), ports)
+    };
+    if changed {
+        PORT_BITMAP_LOADS.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+/// How often the port bitmap was changed.
+pub fn port_bitmap_loads() -> u64 {
+    PORT_BITMAP_LOADS.load(Ordering::Relaxed)
+}
 
 pub static mut GDT: Gdt = Gdt {
     entries: [

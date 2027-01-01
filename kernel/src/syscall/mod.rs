@@ -5,12 +5,13 @@
 //! in the user's RAX. Numbers, errors, and pointer rules come from the
 //! shared `ferrous-syscall` ABI crate. Capability syscalls (4–8, 18) live
 //! in [`cap`] (ADR-0011, ADR-0015), process syscalls (1, 19, 20) in
-//! [`process`] (ADR-0003), and IPC syscalls (9–17) in [`ipc`] (ADR-0006,
-//! ADR-0013, ADR-0014).
+//! [`process`] (ADR-0003), IPC syscalls (9–17) in [`ipc`] (ADR-0006,
+//! ADR-0013, ADR-0014), and hardware syscalls (21, 22) in [`io`] (ADR-0016).
 //!
 
 pub mod cap;
 mod cap_smoke;
+pub mod io;
 pub mod ipc;
 pub use cap_smoke::smoke_test as cap_smoke_test;
 pub mod process;
@@ -61,6 +62,10 @@ pub unsafe fn dispatch(number: u64, args: RawArgs) -> u64 {
             process::sys_process_spawn(args[0], args[1], args[2], args[3], args[4])
         }
         Ok(SyscallNumber::ProcessWait) => process::sys_process_wait(args[0]),
+        Ok(SyscallNumber::CapDerivePart) => {
+            io::sys_cap_derive_part(args[0], args[1], args[2], args[3])
+        }
+        Ok(SyscallNumber::IoAttach) => io::sys_io_attach(args[0]),
         Err(error) => Err(error),
     };
     if let Err(error) = result {
