@@ -125,6 +125,15 @@ impl<W: Copy + Eq, const N: usize> Endpoint<W, N> {
         self.meet(receiver, Waiters::Receivers)
     }
 
+    /// The kernel itself has a message: take the oldest waiting receiver off the
+    /// queue, if there is one. Unlike a task, the kernel never waits.
+    pub fn take_receiver(&mut self) -> Option<W> {
+        match self.state() {
+            EndpointState::Waiting => self.queue.dequeue(),
+            EndpointState::Open | EndpointState::Closed => None,
+        }
+    }
+
     /// Take `task` off the queue because it was killed or timed out. Returns
     /// whether it was waiting. Must happen before the task's id is reused,
     /// or a later match would wake a stranger.

@@ -6,9 +6,8 @@
 //! shared `ferrous-syscall` ABI crate. Capability syscalls (4–8, 18) live
 //! in [`cap`] (ADR-0011, ADR-0015), process syscalls (1, 19, 20) in
 //! [`process`] (ADR-0003), IPC syscalls (9–17) in [`ipc`] (ADR-0006,
-//! ADR-0013, ADR-0014), and hardware syscalls (21–23) in [`io`] (ADR-0016,
-//! ADR-0017).
-//!
+//! ADR-0013, ADR-0014), and hardware syscalls (21–25) in [`io`] (ADR-0016,
+//! ADR-0017, ADR-0018).
 
 pub mod cap;
 mod cap_smoke;
@@ -68,6 +67,8 @@ pub unsafe fn dispatch(number: u64, args: RawArgs) -> u64 {
         }
         Ok(SyscallNumber::IoAttach) => io::sys_io_attach(args[0]),
         Ok(SyscallNumber::DeviceOpen) => io::sys_device_open(args[0], args[1]),
+        Ok(SyscallNumber::InterruptBind) => io::sys_interrupt_bind(args[0], args[1]),
+        Ok(SyscallNumber::InterruptAcknowledge) => io::sys_interrupt_acknowledge(args[0]),
         Err(error) => Err(error),
     };
     if let Err(error) = result {

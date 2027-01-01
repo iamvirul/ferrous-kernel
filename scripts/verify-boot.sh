@@ -422,7 +422,14 @@ EXPECTED_STRINGS=(
     "[OK] 34.3) from init to a driver and back: devices, parts and the authority"
     "[OK] 34.4) a driver draws on the real screen, until init takes it back"
     "[OK] 34.5) device memory is uncached and never code, whatever the firmware set"
+    "[OK] 35.1) an interrupt is bound with the rights to, once, and with a badge"
+    "[OK] 35.2) a driver in ring 3 hears its device, and a client, where it waits"
+    "[OK] 35.3) an interrupt comes before the clients that wait"
+    "[OK] 35.4) a binding ends at once with what it needs, and can be made again"
+    "[OK] 35.5) an idle CPU turns to the driver as soon as the interrupt comes"
+    "[OK] 35.6) an interrupt that nobody expects is counted and silenced"
     "[OK] Device table smoke test complete"
+    "[OK] Interrupt routing smoke test complete"
 
     # Phase 2.5.1, 2.5.3 — init and the programs it starts (ADR-0003 §6).
     # The kernel's own lines; the programs' are below, in debug builds only.

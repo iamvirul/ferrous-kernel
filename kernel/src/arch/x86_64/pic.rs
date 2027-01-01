@@ -2,8 +2,9 @@
 //!
 //! Remaps the master to vectors 32–39 and the slave to 40–47, masks
 //! everything except IRQ0 (the PIT), sends EOIs, and recognises spurious
-//! IRQ7/IRQ15.
+//! IRQ7/IRQ15. Later, lines are opened and closed for drivers (ADR-0018).
 
+use super::cpu::disable_interrupts;
 use super::port::{inb, io_wait, outb};
 
 const PIC1_CMD: u16 = 0x20;
@@ -40,7 +41,7 @@ pub const IRQ_SPURIOUS_SLAVE: u8 = 15;
 
 /// Interrupt mask after [`init`]: bit set = line masked. Only IRQ0 open.
 pub const MASTER_MASK: u8 = !(1 << IRQ_TIMER);
-/// The slave is fully masked (no slave devices yet).
+/// The slave is fully masked.
 pub const SLAVE_MASK: u8 = 0xFF;
 
 /// Remap both PICs to vectors 32–47 and apply [`MASTER_MASK`] /
@@ -72,6 +73,40 @@ pub unsafe fn init() {
     io_wait();
     outb(PIC1_DATA, MASTER_MASK); // OCW1: masks
     outb(PIC2_DATA, SLAVE_MASK);
+}
+
+/// Unmask `irq`, so that its interrupts reach the CPU. One that came while the
+/// line was masked, and that the device still asks for, comes now.
+pub fn open_line(irq: u8) {
+    set_masks(|masks| masks & !(1 << irq | cascade_of(irq)));
+}
+
+/// Mask `irq`. The line that connects the slave stays as it is.
+pub fn close_line(irq: u8) {
+    set_masks(|masks| masks | 1 << irq);
+}
+
+/// The master's line that an interrupt on `irq` goes through as well, if any.
+fn cascade_of(irq: u8) -> u16 {
+    if irq >= IRQ_LINES / 2 {
+        ICW3_MASTER_SLAVE_ON_IRQ2.into()
+    } else {
+        0
+    }
+}
+
+/// Change the masks of both PICs (bit n = IRQ n).
+fn set_masks(change: impl FnOnce(u16) -> u16) {
+    // An interrupt handler in between would change them too.
+    let _scope = disable_interrupts();
+    let (master, slave) = masks();
+    let [master, slave] = change(u16::from_le_bytes([master, slave])).to_le_bytes();
+    // SAFETY: OCW1 on the standard PC ports. It only decides which interrupts
+    // reach the CPU, and every line has a handler.
+    unsafe {
+        outb(PIC1_DATA, master);
+        outb(PIC2_DATA, slave);
+    }
 }
 
 /// Current interrupt masks `(master, slave)` (bit set = masked).

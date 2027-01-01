@@ -1,4 +1,4 @@
-//! Kernel IPC layer (ADR-0006, ADR-0013, ADR-0014, ADR-0015).
+//! Kernel IPC layer (ADR-0006, ADR-0013, ADR-0014, ADR-0015, ADR-0018).
 //!
 //! The pure types live in `ferrous-ipc`. This module holds the system-wide
 //! endpoint table and message slots, and turns their decisions into
@@ -39,6 +39,7 @@ mod buffer_smoke;
 mod caps_smoke;
 mod envelope;
 mod exchange_smoke;
+pub mod interrupts;
 mod smoke;
 
 pub use buffer::BufferError;
@@ -53,7 +54,7 @@ pub use ferrous_ipc::{
 pub use smoke::smoke_test;
 
 use ferrous_cap::{ObjectTable, ObjectTableFull};
-use ferrous_ipc::{Ended, Exchange, Outcome};
+use ferrous_ipc::{Ended, Exchange, InterruptLines, Outcome, Received};
 
 use crate::arch::x86_64::cpu::{disable_interrupts, InterruptGuard};
 use crate::cap::{
@@ -77,14 +78,15 @@ const _: () = assert!(MAX_TASKS <= TaskSlot::MAX as usize);
 /// can never be full (ADR-0006 §1).
 type KernelEndpoint = Endpoint<TaskSlot, MAX_TASKS>;
 
-/// Endpoints and message slots, under one lock because an exchange changes
-/// both.
+/// Endpoints, message slots and bound interrupts, under one lock because an
+/// exchange can change all of them.
 struct IpcState {
     endpoints: ObjectTable<KernelEndpoint, MAX_ENDPOINTS>,
     exchange: Exchange<Envelope, MAX_TASKS>,
     /// What each task was last queued with, if it was a capability. Stale
     /// once the task is off the queue.
     queued_with: [Option<Authority>; MAX_TASKS],
+    interrupts: InterruptLines<interrupts::Binding>,
 }
 
 /// The endpoint a task waits on, and the capability that allows it to.
@@ -98,6 +100,7 @@ static IPC: IrqSpinLock<IpcState> = IrqSpinLock::new(IpcState {
     endpoints: ObjectTable::new(),
     exchange: Exchange::new(),
     queued_with: [None; MAX_TASKS],
+    interrupts: InterruptLines::new(),
 });
 
 /// An endpoint and how the running task came to use it.
@@ -274,6 +277,7 @@ fn send_and_wait(
             endpoints,
             exchange,
             queued_with,
+            ..
         } = &mut *ipc;
         queued_with[usize::from(task)] = via.authority();
         match endpoints.get_mut(via.endpoint) {
@@ -307,7 +311,8 @@ fn send_and_wait(
     }
 }
 
-/// Take a message from an endpoint. Blocks until one arrives. Nothing it
+/// Take a message from an endpoint. Blocks until one arrives. An interrupt
+/// that is bound to the endpoint comes before any sender. Nothing the message
 /// carries is accepted; see [`receive_with`].
 ///
 /// # Errors
@@ -345,12 +350,20 @@ pub fn receive_with(
             endpoints,
             exchange,
             queued_with,
+            interrupts,
         } = &mut *ipc;
         queued_with[usize::from(task)] = via.authority();
         let endpoint = endpoints
             .get_mut(via.endpoint)
             .map_err(|_| IpcError::Closed)?;
-        exchange.receive(endpoint, task).map_err(IpcError::from)?
+        match interrupts.take(|binding| binding.endpoint() == via.endpoint) {
+            Some(binding) => Received {
+                message: Some(binding.message()),
+                wake_sender: None,
+                wake_abandoned: exchange.release(task),
+            },
+            None => exchange.receive(endpoint, task).map_err(IpcError::from)?,
+        }
     };
     for other in [received.wake_abandoned, received.wake_sender]
         .into_iter()
@@ -517,16 +530,19 @@ pub fn create_channel(owner: ProcessId) -> Result<Channel, IpcError> {
 }
 
 /// Close endpoint `id`, and its peer if it is half of a channel: remove
-/// them from the table and wake every task blocked on them. Returns the
-/// number of tasks woken.
+/// them from the table, wake every task blocked on them, and unbind interrupts
+/// from them. Returns the number of tasks woken.
 ///
 /// # Errors
 ///
 /// [`IpcError::Closed`] if `id` was closed before.
 pub fn close(id: ObjectId) -> Result<usize, IpcError> {
+    // One scope, so that no interrupt comes for an endpoint that is gone already
+    // but still bound.
+    let _scope = disable_interrupts();
     // Both halves go under one lock, so no task can block on the second
     // after the first is gone.
-    let (waiters, peer_waiters) = {
+    let (waiters, peer_waiters, peer) = {
         let mut ipc = IPC.lock();
         let IpcState {
             endpoints,
@@ -534,7 +550,8 @@ pub fn close(id: ObjectId) -> Result<usize, IpcError> {
             ..
         } = &mut *ipc;
         let mut endpoint = endpoints.remove(id).map_err(|_| IpcError::Closed)?;
-        let mut peer = endpoint.peer().and_then(|p| endpoints.remove(p).ok());
+        let peer_id = endpoint.peer();
+        let mut peer = peer_id.and_then(|p| endpoints.remove(p).ok());
         let waiters = endpoint.close().map_err(|_| IpcError::Closed)?;
         let peer_waiters = peer
             .as_mut()
@@ -543,8 +560,9 @@ pub fn close(id: ObjectId) -> Result<usize, IpcError> {
         for task in waiters.iter().chain(peer_waiters.iter()) {
             exchange.end_wait(task, Ended::Closed);
         }
-        (waiters, peer_waiters)
+        (waiters, peer_waiters, peer_id)
     };
+    interrupts::unbind_from(|endpoint| endpoint == id || Some(endpoint) == peer);
     let mut woken = 0;
     for task in waiters.iter().chain(peer_waiters.iter()) {
         wake(task);
@@ -571,6 +589,13 @@ pub fn close_owned_by(pid: ProcessId) -> usize {
         woken += close(id).unwrap_or(0);
     }
     woken
+}
+
+/// The state of an endpoint and how many tasks wait there, for self-tests.
+pub(crate) fn look_at(id: ObjectId) -> Option<(EndpointState, usize)> {
+    let ipc = IPC.lock();
+    let endpoint = ipc.endpoints.get(id).ok()?;
+    Some((endpoint.state(), endpoint.waiting()))
 }
 
 /// Number of endpoints that exist, for monitoring.

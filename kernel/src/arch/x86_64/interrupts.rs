@@ -2,7 +2,8 @@
 //!
 //! One assembly stub per PIC line (vectors 32–47) saves the caller-saved
 //! registers and calls [`irq_dispatch`]. The timer handler charges a tick,
-//! sends EOI, and then preempts at the ADR-0004 safe point.
+//! sends EOI, and then preempts at the ADR-0004 safe point. The interrupt of a
+//! device goes to its driver as a message (ADR-0018).
 //!
 //! # GS (ADR-0009 §3a)
 //!
@@ -198,15 +199,25 @@ extern "sysv64" fn irq_dispatch(vector: u64, from_user: u64) {
                 unsafe { pic::send_eoi_master_only() };
             }
         }
-        _ => {
-            // A masked line fired: count it (no logging here: the logger's
-            // lock could be held by the interrupted code) and acknowledge it
-            // so the PIC is not left blocked.
-            UNEXPECTED_IRQS.fetch_add(1, Ordering::Relaxed);
-            // SAFETY: `irq` is the line being serviced.
-            unsafe { pic::send_eoi(irq) };
-        }
+        _ => device_interrupt(irq),
     }
+}
+
+/// Any other line: mask it, acknowledge it at the PIC, and tell its driver. The
+/// line is opened again when the driver is done ([`crate::ipc::interrupts`]).
+/// Until then, a device that goes on asking is not heard, and every other line
+/// is.
+fn device_interrupt(irq: u8) {
+    pic::close_line(irq);
+    // SAFETY: `irq` is the line being serviced.
+    unsafe { pic::send_eoi(irq) };
+    if !crate::ipc::interrupts::raised(irq) {
+        // A line without a driver should have been masked. Count it (no logging
+        // here: the logger's lock could be held by the interrupted code).
+        UNEXPECTED_IRQS.fetch_add(1, Ordering::Relaxed);
+    }
+    // Safe point, as in `timer_interrupt`: if the CPU was idle, the driver runs.
+    crate::sched::scheduler::preempt_if_needed();
 }
 
 /// IRQ0: account a tick, acknowledge, then preempt at the safe point.

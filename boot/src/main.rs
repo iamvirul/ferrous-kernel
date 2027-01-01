@@ -2012,6 +2012,11 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
             ferrous_kernel::io::devices_smoke_test(&kmap);
             serial_write_str("[OK] Device table smoke test complete\r\n");
 
+            // Phase 3.1.3 — device interrupts as messages to drivers.
+            serial_write_str("\r\n[...] Interrupt routing smoke test (Phase 3.1.3)\r\n");
+            ferrous_kernel::io::interrupts_smoke_test();
+            serial_write_str("[OK] Interrupt routing smoke test complete\r\n");
+
             // Phase 2.5.1 — init, the first program. It starts the others, and
             // the machine halts when it ends (ADR-0003 §6). The boot task has
             // nothing left to do.

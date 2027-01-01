@@ -9,7 +9,9 @@
 //! - device memory, because the kernel maps it, uncached and never
 //!   executable, at an address fixed by the attachment's table slot.
 //!
-//! Which hardware there are capabilities to is decided in [`devices`].
+//! Which hardware there are capabilities to is decided in [`devices`]. Interrupts
+//! are not attached but bound to an endpoint, in [`crate::ipc::interrupts`]; here
+//! they only end together with the rest.
 //!
 //! # Invariants
 //!
@@ -30,9 +32,11 @@
 
 pub mod devices;
 mod devices_smoke;
+mod interrupts_smoke;
 mod smoke;
 
 pub use devices_smoke::smoke_test as devices_smoke_test;
+pub use interrupts_smoke::smoke_test as interrupts_smoke_test;
 pub use smoke::smoke_test;
 
 use ferrous_cap::{
@@ -42,6 +46,7 @@ use ferrous_cap::{
 
 use crate::arch::x86_64::cpu::disable_interrupts;
 use crate::cap::{is_live, CapError, CapHandle, NodeId, ObjectRef, ObjectType, Rights};
+use crate::ipc::interrupts;
 use crate::memory::address_space::{
     active_pml4_phys, map_device_page, unmap_window_page, WindowAccess,
 };
@@ -218,19 +223,21 @@ fn ports_of(pid: ProcessId) -> PortSet {
     ports
 }
 
-/// End every attachment whose capability is no longer live. When this returns,
-/// no program can reach hardware through them any more. A port that another live
+/// End every attachment and every bound interrupt whose capability is no longer
+/// live. When this returns, no program can reach hardware through them any more. A port that another live
 /// attachment of the process covers stays open to it.
 ///
 /// For whoever has just revoked or removed a capability, in the same
 /// interrupt-disabled scope.
 pub fn detach_revoked() {
+    interrupts::unbind_revoked();
     detach_if(|attachment| !is_live(attachment.node));
 }
 
-/// End every attachment of `pid`, which has ended or is about to lose its
-/// address space.
+/// End every attachment of `pid`, and every interrupt that it has bound. It has
+/// ended or is about to lose its address space.
 pub fn detach_all_of(pid: ProcessId) {
+    interrupts::unbind_all_of(pid);
     detach_if(|attachment| attachment.owner == pid);
 }
 

@@ -67,6 +67,17 @@ impl Envelope {
         Ok(envelope)
     }
 
+    /// The kernel's own message for `badge`. It carries nothing.
+    pub(super) fn from_kernel(badge: u64) -> Self {
+        Self {
+            message: Message {
+                badge,
+                ..Message::default()
+            },
+            caps: [const { None }; MAX_MESSAGE_CAPS],
+        }
+    }
+
     /// Copy the capabilities that `message` names. Those taken before one
     /// fails stay in `self`.
     fn take_caps(&mut self, message: &Message) -> Result<(), IpcError> {

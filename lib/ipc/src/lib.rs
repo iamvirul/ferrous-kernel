@@ -1,5 +1,5 @@
 //! `ferrous-ipc`: IPC data structures for Ferrous (ADR-0006, ADR-0013,
-//! ADR-0014, ADR-0015).
+//! ADR-0014, ADR-0015, ADR-0018).
 //!
 //! Pure, `no_std`, `unsafe`-free, and host-testable. The kernel holds the
 //! endpoints in an object table behind a lock, and turns the decisions made
@@ -13,6 +13,7 @@
 //! | [`Exchange`] | Messages in transit, and the replies tasks owe (ADR-0013) |
 //! | [`Message`] / [`BufferRef`] | The fixed 128-byte message, an ABI type |
 //! | [`Custody`] / [`BufferMode`] | Who has a message buffer, and how it is sent (ADR-0014) |
+//! | [`InterruptLines`] | Who is told of a device's interrupt, and what is outstanding (ADR-0018) |
 //! | [`Channel`] | Two endpoints, one per direction, that close together |
 //!
 //! # Rendezvous
@@ -31,6 +32,7 @@ mod buffer;
 mod channel;
 mod endpoint;
 mod exchange;
+mod interrupts;
 mod message;
 
 pub use buffer::{
@@ -40,6 +42,7 @@ pub use buffer::{
 pub use channel::{Channel, ChannelSide};
 pub use endpoint::{Action, Endpoint, EndpointError, EndpointState, WaitQueue};
 pub use exchange::{Ended, Exchange, Outcome, Received, Sent};
+pub use interrupts::{InterruptLines, LineInUse};
 pub use message::{
     BufferRef, Message, MessageError, MAX_MESSAGE_CAPS, MAX_MESSAGE_WORDS, MESSAGE_SIZE,
 };
