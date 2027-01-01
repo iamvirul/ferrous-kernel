@@ -1933,8 +1933,8 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
             serial_write_str("[OK] Capability syscall smoke test complete\r\n");
 
             // Phase 3.1.2 — which devices there are (ADR-0017).
-            // SAFETY: Step 7 identity-mapped all memory that the map knows, and
-            // no program has run yet. Called once.
+            // SAFETY: the page tables of Step 7 map RAM to itself, `kmap` comes
+            // from `boot_info`, and no program has run yet. Called once.
             unsafe { ferrous_kernel::io::devices::discover(boot_info, &kmap) };
 
             // Phase 2.3.4 — initial capability space (ADR-0012). Creates the

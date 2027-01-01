@@ -41,8 +41,11 @@ const MAX_TABLE_LEN: usize = 1024 * 1024;
 
 /// Length of the first version of the RSDP, which has a checksum of its own.
 const RSDP_V1_LEN: usize = 20;
-/// Length of the RSDP since version 2.
+/// Length of the RSDP since version 2. It says itself how long it is, in case a
+/// later version adds something.
 const RSDP_V2_LEN: usize = 36;
+/// Longer ones are refused.
+const MAX_RSDP_LEN: usize = 4096;
 
 /// Signature of the FADT, the table with fixed hardware and its flags.
 pub const FADT: [u8; 4] = *b"FACP";
@@ -94,9 +97,14 @@ fn root_table(memory: &impl Memory, rsdp: u64) -> Result<(&[u8], usize), AcpiErr
     }
     let revision = first[15];
     if revision >= 2 {
-        let whole = memory
+        let known = memory
             .bytes(rsdp, RSDP_V2_LEN)
             .ok_or(AcpiError::Unreadable)?;
+        let len = u32::from_le_bytes(array(known, 20)) as usize;
+        if !(RSDP_V2_LEN..=MAX_RSDP_LEN).contains(&len) {
+            return Err(AcpiError::Malformed);
+        }
+        let whole = memory.bytes(rsdp, len).ok_or(AcpiError::Unreadable)?;
         if !sums_to_zero(whole) {
             return Err(AcpiError::Malformed);
         }
@@ -234,6 +242,26 @@ mod tests {
             assert_eq!(find_table(&image, RSDP_AT, *b"HPET").unwrap().len(), 39);
             let missing = find_table(&image, RSDP_AT, *b"MCFG");
             assert_eq!(missing, Err(AcpiError::NotFound));
+        }
+    }
+
+    #[test]
+    fn the_rsdp_is_as_long_as_it_says() {
+        let with_len = |len: u32, extra: &[u8]| {
+            let mut rsdp = make_rsdp(2, 0, ROOT_AT);
+            rsdp[20..24].copy_from_slice(&len.to_le_bytes());
+            rsdp.extend_from_slice(extra);
+            fix_sum(&mut rsdp, 32);
+            let mut image = machine(2);
+            image.put(RSDP_AT, &rsdp);
+            find_table(&image, RSDP_AT, FADT).map(<[u8]>::len)
+        };
+        assert_eq!(with_len(36, &[]), Ok(116));
+        assert_eq!(with_len(40, &[1, 2, 3, 4]), Ok(116));
+        // The checksum is over more than is there to be checked, or less.
+        assert_eq!(with_len(36, &[1]), Err(AcpiError::Malformed));
+        for len in [0, 20, 35, 4097, u32::MAX] {
+            assert_eq!(with_len(len, &[]), Err(AcpiError::Malformed), "{len}");
         }
     }
 

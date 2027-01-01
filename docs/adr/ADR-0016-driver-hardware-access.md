@@ -234,7 +234,8 @@ would need another way to the program. Receiving a message could fail for lack o
   none here. #110 (DMA) has to address it, and whoever gives out such a device must know it.
 - **Some ports control the machine itself:** the interrupt controller, the timer, PCI configuration,
   reset. Mitigation: nothing mints them, and the device table refuses them
-  ([ADR-0017](ADR-0017-device-table.md)).
+  ([ADR-0017](ADR-0017-device-table.md)). **One exception:** the command port of the keyboard
+  controller, `0x64`, can reset the machine, and is a device that init can open and pass on.
 - **The kernel maps RAM in whole GiB** (since v0.2.0), so its own map can also cover device memory, as
   cacheable. The CPU's memory type registers keep it uncached, as the firmware set them up. The kernel
   does not access it that way.

@@ -96,13 +96,30 @@ fn only_devices(map: &MemoryMap) {
     }
 
     // Nor does looking for the firmware's tables touch anything but memory.
-    // SAFETY: boot has identity-mapped all memory that the map knows.
+    // SAFETY: the kernel's page tables map RAM to itself, and `map` is this
+    // machine's.
     let memory = unsafe { FirmwareMemory::new(map) };
     let here = core::ptr::from_ref(&super::ATTACHED) as u64;
     assert!(memory.bytes(here, 64).is_some());
-    for address in [0, u64::MAX, u64::MAX - 63, 1 << 51, 0xFEC0_0000] {
+    // The first is the old screen memory, which the page tables map, because it is
+    // in the middle of RAM.
+    for address in [0xA_0000, 0, u64::MAX, u64::MAX - 63, 1 << 51, 0xFEC0_0000] {
         assert!(memory.bytes(address, 64).is_none(), "{address:#x}");
     }
+    // Below the stack is a page that is memory but not mapped, to catch an
+    // overflow. Reading it would end the boot.
+    let mut below = core::ptr::from_ref(&on_stack) as u64;
+    while memory.bytes(below, 1).is_some() {
+        below -= DEVICE_PAGE_SIZE;
+    }
+    assert!(map.is_all_memory(below, below + 1), "not the guard page");
+    let guard = below - below % DEVICE_PAGE_SIZE;
+    for edge in [guard, guard + DEVICE_PAGE_SIZE] {
+        assert!(memory.bytes(edge - 32, 64).is_none(), "half of it");
+    }
+    assert!(memory.bytes(guard - 32, 32).is_some(), "right before it");
+    assert!(memory.bytes(guard + DEVICE_PAGE_SIZE, 32).is_some());
+
     if let Some(Registers::Memory(screen)) = table.find(DeviceKind::Framebuffer) {
         assert!(memory.bytes(screen.base(), 64).is_none());
     }
@@ -137,6 +154,9 @@ fn authority_is_needed(parent: &Parent) {
     for kind in [0, 5, u64::MAX] {
         let opened = open(INIT_DEVICES_HANDLE, kind);
         assert_eq!(opened, Err(SyscallError::Invalid), "{kind}");
+        for not_it in [may_not, INIT_FRAMES_HANDLE] {
+            assert_eq!(open(not_it, kind), Err(SyscallError::Access), "{kind}");
+        }
     }
 
     // On a machine without any devices, only init can tell.

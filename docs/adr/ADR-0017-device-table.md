@@ -60,7 +60,8 @@ What is unsettled:
 - It is filled once, before any program runs, and never changes.
 - The keyboard controller has two kinds, because a capability names consecutive ports, and `0x61` between
   them is the kernel's.
-- A device that is absent, refused or unknown is not in the table. Each is logged.
+- A device that is absent, refused or unknown is not in the table. For every kind, the log says what was
+  found out.
 
 **What is refused,** whoever reports it:
 
@@ -69,6 +70,8 @@ What is unsettled:
 - **What controls the machine:** the interrupt controllers, the timer, the clock with its switch for
   non-maskable interrupts, the DMA controllers, PCI configuration, and the ports that reset the machine
   or enter system management mode. For device memory, the addresses of the I/O and local APICs.
+  **Not refused** is the keyboard controller's command port, although one of its commands resets the
+  machine: a keyboard driver cannot do without it. Whoever gets it can end everything.
 - **Registers of another device** in the table.
 
 ### 2. Reading ACPI
@@ -77,8 +80,9 @@ What is unsettled:
 
 - **Nothing in the tables is believed before it is checked.** Every length is bounded, every table that
   is used must have a valid checksum, and nothing can make the search run on or panic.
-- **Only memory is read.** Each address must lie in RAM that the firmware's memory map lists and the
-  kernel maps. A wrong pointer could otherwise make the kernel read a device's registers.
+- **Only memory is read.** Each address must lie in RAM that the firmware's memory map lists, and in a
+  page that the kernel has mapped. A wrong pointer could otherwise make the kernel read a device's
+  registers, or the guard page below its stack, which would end the boot.
 - If anything is wrong, the device is left out. The machine still starts.
 - It is pure code without `unsafe`, tested on the host with broken tables.
 
@@ -98,7 +102,7 @@ sys_device_open(devices, kind) -> handle                                        
 - Opening a device twice gives two capabilities. Who uses it is up to the holder of the authority.
 - Errors: `EBADF` or `EACCES` without the authority, `EINVAL` for a number that is no kind, and the new
   `ENODEV` (19) if the machine has none. The authority is checked first, so that nobody else learns which
-  devices there are.
+  devices there are, nor which numbers are kinds.
 
 Passing on a part, attaching, and revoking work as in ADR-0016.
 
@@ -112,7 +116,9 @@ which nothing else may call.
 
 At boot, right after loading its page tables, the kernel now sets the **page attribute table** to what it
 holds after a reset, if the firmware has changed it. Entry 3, which the kernel selects for device memory,
-is then "uncacheable". Allowing no-execute pages moved to the same place.
+is then "uncacheable". Allowing no-execute pages moved to the same place. The kernel also discards every
+translation that the firmware left in the CPU, including global ones, which loading page tables does not
+discard.
 
 ### 6. What #108 asks for, and where it is
 
@@ -261,7 +267,7 @@ possibly as a driver itself.
   devices are found. On a machine without keyboard controller and screen, tried by hand, only the serial
   port is.
 
-  All 23 mutants are caught.
+  All 27 mutants are caught.
 
   Not exercised by any automatic test: a machine without these devices, firmware that has changed the page
   attribute table or whose tables are broken (the reader is tested with such tables on the host), and real
