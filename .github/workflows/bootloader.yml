@@ -273,6 +273,7 @@ jobs:
             # should.
             "[OK] Program smoke test complete"
             "[OK] Driver hardware access smoke test complete"
+            "[OK] Device table smoke test complete"
             "init has shut the system down"
             "system halted"
           )

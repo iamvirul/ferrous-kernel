@@ -319,7 +319,8 @@ EXPECTED_STRINGS=(
     "cap.manifest pid=pid(1) handle=0x10002 type=FrameAllocator rights=0xa"
     "cap.manifest pid=pid(1) handle=0x10003 type=EndpointFactory rights=0xa"
     "cap.manifest pid=pid(1) handle=0x10004 type=DebugLog rights=0xa"
-    "[OK] 27.2) init is pid 1 and holds exactly its 4 manifest capabilities"
+    "cap.manifest pid=pid(1) handle=0x10005 type=Devices rights=0xa"
+    "[OK] 27.2) init is pid 1 and holds exactly its 5 manifest capabilities"
     "[OK] 27.3) init is created once: a second is refused, even after removal"
     "[OK] 27.4) a child holds only itself, and cannot delegate it"
     "[OK] 27.5) sys_log: refused until delegated, not passed on without GRANT, revocable"
@@ -410,6 +411,17 @@ EXPECTED_STRINGS=(
     "[OK] 33.7) limits and a lack of memory leave nothing behind"
     "[OK] Driver hardware access smoke test complete"
 
+    # Phase 3.1.2 — the device table. QEMU's q35 machine has all of these.
+    "device: SerialPort ports=0x3f8..=0x3ff"
+    "device: KeyboardData ports=0x60..=0x60"
+    "device: KeyboardCommand ports=0x64..=0x64"
+    "[OK] 34.1) 4 devices known, none of them memory"
+    "[OK] 34.2) no hardware without the authority to open devices, nor word of it"
+    "[OK] 34.3) from init to a driver and back: devices, parts and the authority"
+    "[OK] 34.4) a driver draws on the real screen, until init takes it back"
+    "[OK] 34.5) device memory is uncached and never code, whatever the firmware set"
+    "[OK] Device table smoke test complete"
+
     # Phase 2.5.1, 2.5.3 — init and the programs it starts (ADR-0003 §6).
     # The kernel's own lines; the programs' are below, in debug builds only.
     "Boot complete"
@@ -427,6 +439,8 @@ EXPECTED_PATTERNS=(
     "\\[OK\\] 23\\.1\\) sleep: boot slept [0-9]+ ticks; the idle task ran [0-9]+ of them"
     "\\[OK\\] 23\\.2\\) timer interrupt woke boot and preempted idle"
     "\\[OK\\] 23\\.3\\) hlt: idle halted the CPU [0-9]+ times over [0-9]+ ticks \\(not spinning\\)"
+    # Phase 3.1.2: where the screen is depends on the machine.
+    "device: Framebuffer memory=0x[0-9a-f]+000 pages=[1-9][0-9]*"
     "\\[OK\\] 23\\.5\\) idle time: [1-9][0-9]*% of [0-9]+ scheduler ticks"
     # Phase 2.3.2: the baseline depends on earlier boot steps.
     "\\[OK\\] 25\\.5\\) no leaked derivation nodes \\([0-9]+ live after teardown\\)"

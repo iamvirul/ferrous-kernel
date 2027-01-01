@@ -70,6 +70,9 @@ pub enum ObjectRef {
     /// Consecutive pages of device memory (MMIO). Like I/O ports, a hardware
     /// resource (ADR-0016 §1).
     DeviceMemory(DeviceRange),
+    /// Authority to open the devices in the device table (ADR-0017 §3). A
+    /// singleton like `FrameAllocator`.
+    Devices,
 }
 
 impl ObjectRef {
@@ -86,7 +89,13 @@ impl ObjectRef {
             ObjectRef::EndpointFactory => ObjectType::EndpointFactory,
             ObjectRef::DebugLog => ObjectType::DebugLog,
             ObjectRef::DeviceMemory(_) => ObjectType::DeviceMemory,
+            ObjectRef::Devices => ObjectType::Devices,
         }
+    }
+
+    /// `true` for I/O ports and device memory: what can be attached.
+    pub const fn is_hardware(&self) -> bool {
+        matches!(self, ObjectRef::IoPortRange(_) | ObjectRef::DeviceMemory(_))
     }
 }
 
@@ -119,6 +128,8 @@ pub enum ObjectType {
     DebugLog = 9,
     /// [`ObjectRef::DeviceMemory`].
     DeviceMemory = 10,
+    /// [`ObjectRef::Devices`].
+    Devices = 11,
 }
 
 impl ObjectType {
@@ -143,10 +154,11 @@ impl ObjectType {
                 .union(Rights::WRITE)
                 .union(Rights::EXECUTE)
                 .union(Rights::GRANT),
-            // `WRITE` is "use the authority": allocate, create, or log.
-            ObjectType::FrameAllocator | ObjectType::EndpointFactory | ObjectType::DebugLog => {
-                Rights::WRITE.union(Rights::GRANT)
-            }
+            // `WRITE` is "use the authority": allocate, create, log, or open.
+            ObjectType::FrameAllocator
+            | ObjectType::EndpointFactory
+            | ObjectType::DebugLog
+            | ObjectType::Devices => Rights::WRITE.union(Rights::GRANT),
         }
     }
 

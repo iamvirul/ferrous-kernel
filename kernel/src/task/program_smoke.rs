@@ -583,6 +583,6 @@ fn until_ended(process: &Process) {
     }
 }
 
-fn act_as(pid: ProcessId) {
+pub(crate) fn act_as(pid: ProcessId) {
     set_owner(BOOT_TASK, pid).expect("boot task exists");
 }

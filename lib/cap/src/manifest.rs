@@ -23,7 +23,7 @@ pub const SELF_RIGHTS: Rights = Rights::READ.union(Rights::CONTROL);
 /// The root authorities init receives after its self capability, in slot
 /// order from slot 2. The resulting handles are ABI, so entries may only be
 /// appended (ADR-0012 §4).
-pub const INIT_MANIFEST: [Grant; 3] = [
+pub const INIT_MANIFEST: [Grant; 4] = [
     Grant {
         object: ObjectRef::FrameAllocator,
         rights: Rights::WRITE.union(Rights::GRANT),
@@ -34,6 +34,10 @@ pub const INIT_MANIFEST: [Grant; 3] = [
     },
     Grant {
         object: ObjectRef::DebugLog,
+        rights: Rights::WRITE.union(Rights::GRANT),
+    },
+    Grant {
+        object: ObjectRef::Devices,
         rights: Rights::WRITE.union(Rights::GRANT),
     },
 ];
@@ -54,7 +58,8 @@ mod tests {
             [
                 ObjectType::FrameAllocator,
                 ObjectType::EndpointFactory,
-                ObjectType::DebugLog
+                ObjectType::DebugLog,
+                ObjectType::Devices
             ]
         );
     }

@@ -9,6 +9,8 @@
 //! - device memory, because the kernel maps it, uncached and never
 //!   executable, at an address fixed by the attachment's table slot.
 //!
+//! Which hardware there are capabilities to is decided in [`devices`].
+//!
 //! # Invariants
 //!
 //! - An attachment exists only while the capability it was made with is live.
@@ -26,8 +28,11 @@
 //! anything else is called. One CPU only: another one could be running the
 //! program whose access is taken away.
 
+pub mod devices;
+mod devices_smoke;
 mod smoke;
 
+pub use devices_smoke::smoke_test as devices_smoke_test;
 pub use smoke::smoke_test;
 
 use ferrous_cap::{
@@ -175,8 +180,8 @@ fn map(slot: usize, memory: DeviceRange, access: WindowAccess) -> Result<Hardwar
     for n in 0..pages {
         let phys = memory.base() + u64::from(n) * DEVICE_PAGE_SIZE;
         // SAFETY: interrupts are off, and this is the running process's own
-        // address space. Only the kernel mints capabilities to device memory,
-        // so this is a device and no memory that anything else relies on.
+        // address space. Capabilities to device memory come from the device
+        // table, which has no memory in it that anything else relies on.
         let mapped = unsafe { map_device_page(root, page(slot, n), phys, access) };
         if mapped.is_err() {
             // One page table covers the whole slot, so only the first page can

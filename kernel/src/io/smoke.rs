@@ -30,7 +30,7 @@ use ferrous_syscall::{ExitStatus, SyscallError};
 
 use super::attachment_count;
 use crate::arch::x86_64::{gdt, port};
-use crate::cap::{mint_into, CapHandle, ObjectRef, Rights};
+use crate::cap::{mint_anything_into, CapHandle, ObjectRef, Rights};
 use crate::ipc::{reply, Message};
 use crate::memory::address_space::active_pml4_phys;
 use crate::syscall::cap::{sys_cap_derive, sys_cap_remove, sys_cap_revoke};
@@ -44,15 +44,15 @@ const SCRATCH: u16 = 0x3FF;
 /// written to.
 const POST: u16 = 0x80;
 
-const GENERAL_PROTECTION: ExitStatus = ExitStatus::Crashed(13);
-const PAGE_FAULT: ExitStatus = ExitStatus::Crashed(14);
+pub(super) const GENERAL_PROTECTION: ExitStatus = ExitStatus::Crashed(13);
+pub(super) const PAGE_FAULT: ExitStatus = ExitStatus::Crashed(14);
 
 /// The driver's handle of the first capability that an order brought: slot 3,
 /// after the one to itself and its gift, used for the first time.
 const FIRST_RECEIVED: u64 = 0x1_0003;
 
-const USE: Rights = Rights::READ.union(Rights::WRITE);
-const USE_AND_GRANT: Rights = USE.union(Rights::GRANT);
+pub(super) const USE: Rights = Rights::READ.union(Rights::WRITE);
+pub(super) const USE_AND_GRANT: Rights = USE.union(Rights::GRANT);
 
 /// Three pages that play a device.
 #[repr(align(4096))]
@@ -460,13 +460,13 @@ fn limits(parent: &Parent) {
 // ---------------------------------------------------------------------------
 
 /// A probe that waits for its next order: it has called, and is owed an answer.
-struct Driver<'a> {
+pub(super) struct Driver<'a> {
     parent: &'a Parent,
     process: alloc::sync::Arc<Process>,
 }
 
 impl<'a> Driver<'a> {
-    fn start(parent: &'a Parent) -> Self {
+    pub(super) fn start(parent: &'a Parent) -> Self {
         let process = parent.start(PROBE);
         parent.give_order(&order(orders::DRIVE, 0));
         parent.hear();
@@ -479,7 +479,7 @@ impl<'a> Driver<'a> {
     }
 
     /// Give it an order, and hear how it went.
-    fn ask(&self, order: &Message) -> Result<u64, u64> {
+    pub(super) fn ask(&self, order: &Message) -> Result<u64, u64> {
         self.tell(order);
         match self.parent.hear().words {
             [0, result, ..] => Ok(result),
@@ -493,16 +493,16 @@ impl<'a> Driver<'a> {
     }
 
     /// Give it the order that ends it.
-    fn last(self, order: &Message) -> ExitStatus {
+    pub(super) fn last(self, order: &Message) -> ExitStatus {
         self.tell(order);
         self.end()
     }
 }
 
 impl Parent {
-    /// Give the parent a new root capability.
+    /// Give the parent a new root capability, to hardware that is in no table.
     fn hold(&self, object: ObjectRef, rights: Rights) -> u64 {
-        let handle = mint_into(self.party.process.capabilities(), object, rights);
+        let handle = mint_anything_into(self.party.process.capabilities(), object, rights);
         handle.expect("mint").raw()
     }
 
@@ -522,7 +522,7 @@ fn device(base: u64, pages: u32) -> ObjectRef {
 }
 
 /// An order that brings a capability with `rights`.
-fn with_cap(label: u64, handle: u64, rights: Rights) -> Message {
+pub(super) fn with_cap(label: u64, handle: u64, rights: Rights) -> Message {
     Message {
         cap_count: 1,
         caps: [handle, 0, 0, 0],
@@ -531,7 +531,7 @@ fn with_cap(label: u64, handle: u64, rights: Rights) -> Message {
     }
 }
 
-fn write_port(port: u16, value: u8) -> Message {
+pub(super) fn write_port(port: u16, value: u8) -> Message {
     Message {
         word_count: 2,
         words: [port.into(), value.into(), 0, 0, 0, 0],
