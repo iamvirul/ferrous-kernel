@@ -57,6 +57,8 @@ What is unsettled:
 | `Framebuffer` | 4 | device memory | UEFI's graphics output |
 
 - At most one device of each kind. The numbers are ABI.
+- [ADR-0018](ADR-0018-interrupts-for-drivers.md) adds the interrupts of the serial port and the keyboard, as
+  kinds 5 and 6.
 - It is filled once, before any program runs, and never changes.
 - The keyboard controller has two kinds, because a capability names consecutive ports, and `0x61` between
   them is the kernel's.

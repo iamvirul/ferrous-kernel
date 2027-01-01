@@ -38,6 +38,19 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The page attribute table is set at boot, so that "uncached" does not depend on the firmware
 - Boot self-test 34.1–34.5: from init to a driver and back, and a pixel on the real screen
 
+#### Phase 3.1.3 - Interrupts for Drivers (ADR-0018)
+- `sys_interrupt_bind` (24) has the kernel send a message to an endpoint whenever a device
+  interrupts. It carries the badge that the driver chose for it, so that one `receive` waits for
+  the device and for clients. Interrupts come before clients
+- The line is masked from the interrupt until `sys_interrupt_acknowledge` (25), so that no
+  device or driver can keep the CPU busy
+- The device table has two more kinds, the interrupts of the serial port and of the keyboard.
+  New error `EBUSY` (16) for an interrupt that is bound already
+- A binding ends with either capability, the endpoint or the process, before the call that ends
+  it returns
+- An interrupt on a line without a driver is counted, and the line is now masked
+- Boot self-test 35.1–35.6, with real interrupts of the serial port
+
 ---
 
 ## [0.2.0] - 2026-12-25

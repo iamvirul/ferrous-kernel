@@ -107,6 +107,8 @@ pub enum ObjectType { Null = 0, Process = 1, Task = 2, Endpoint = 3,
   [ADR-0016](ADR-0016-driver-hardware-access.md) defines how they are used, stores the last port
   instead of `count`, and adds `DeviceMemory` (type 10).
   [ADR-0017](ADR-0017-device-table.md) adds `Devices` (type 11), the authority they come from.
+  [ADR-0018](ADR-0018-interrupts-for-drivers.md) defines how `Irq` is used: binding one needs `READ` and
+  `CONTROL`, and acknowledging it `CONTROL`.
 - The enum is **exhaustive** (no `#[non_exhaustive]`). Adding a kind therefore forces a
   compile-time review of every `match`, including the authorization checks.
 
