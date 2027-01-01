@@ -1,7 +1,7 @@
 //! What a capability names: [`ObjectId`], [`ObjectRef`], [`ObjectType`]
 //! (ADR-0005 §1).
 
-use crate::Rights;
+use crate::{DeviceRange, PortRange, Rights};
 
 /// One incarnation of a kernel object in its kind's object table.
 ///
@@ -51,14 +51,9 @@ pub enum ObjectRef {
     Endpoint(ObjectId),
     /// A memory region.
     MemoryRegion(ObjectId),
-    /// A range of I/O ports, `base..base + count`. A hardware resource: no
-    /// object table, never destroyed.
-    IoPortRange {
-        /// First port.
-        base: u16,
-        /// Number of ports.
-        count: u16,
-    },
+    /// Consecutive I/O ports. A hardware resource: no object table, never
+    /// destroyed.
+    IoPortRange(PortRange),
     /// An interrupt line. A hardware resource: no object table.
     Irq {
         /// The IRQ line.
@@ -72,6 +67,9 @@ pub enum ObjectRef {
     EndpointFactory,
     /// Authority to write to the kernel log (`sys_log`).
     DebugLog,
+    /// Consecutive pages of device memory (MMIO). Like I/O ports, a hardware
+    /// resource (ADR-0016 §1).
+    DeviceMemory(DeviceRange),
 }
 
 impl ObjectRef {
@@ -82,11 +80,12 @@ impl ObjectRef {
             ObjectRef::Task(_) => ObjectType::Task,
             ObjectRef::Endpoint(_) => ObjectType::Endpoint,
             ObjectRef::MemoryRegion(_) => ObjectType::MemoryRegion,
-            ObjectRef::IoPortRange { .. } => ObjectType::IoPortRange,
+            ObjectRef::IoPortRange(_) => ObjectType::IoPortRange,
             ObjectRef::Irq { .. } => ObjectType::Irq,
             ObjectRef::FrameAllocator => ObjectType::FrameAllocator,
             ObjectRef::EndpointFactory => ObjectType::EndpointFactory,
             ObjectRef::DebugLog => ObjectType::DebugLog,
+            ObjectRef::DeviceMemory(_) => ObjectType::DeviceMemory,
         }
     }
 }
@@ -118,6 +117,8 @@ pub enum ObjectType {
     EndpointFactory = 8,
     /// [`ObjectRef::DebugLog`].
     DebugLog = 9,
+    /// [`ObjectRef::DeviceMemory`].
+    DeviceMemory = 10,
 }
 
 impl ObjectType {
@@ -135,7 +136,9 @@ impl ObjectType {
                 .union(Rights::WRITE)
                 .union(Rights::GRANT)
                 .union(Rights::CONTROL),
-            ObjectType::IoPortRange => Rights::READ.union(Rights::WRITE).union(Rights::GRANT),
+            ObjectType::IoPortRange | ObjectType::DeviceMemory => {
+                Rights::READ.union(Rights::WRITE).union(Rights::GRANT)
+            }
             ObjectType::MemoryRegion => Rights::READ
                 .union(Rights::WRITE)
                 .union(Rights::EXECUTE)
@@ -156,7 +159,7 @@ impl ObjectType {
 #[cfg(test)]
 mod tests {
     use super::{ObjectId, ObjectRef, ObjectType};
-    use crate::Rights;
+    use crate::{DeviceRange, PortRange, Rights};
 
     const ID: ObjectId = ObjectId::new(7, 3);
 
@@ -177,12 +180,13 @@ mod tests {
             ObjectType::MemoryRegion
         );
         assert_eq!(
-            ObjectRef::IoPortRange {
-                base: 0x3f8,
-                count: 8
-            }
-            .object_type(),
+            ObjectRef::IoPortRange(PortRange::ALL).object_type(),
             ObjectType::IoPortRange
+        );
+        let device = DeviceRange::new(0xFED0_0000, 1).unwrap();
+        assert_eq!(
+            ObjectRef::DeviceMemory(device).object_type(),
+            ObjectType::DeviceMemory
         );
         assert_eq!(ObjectRef::Irq { line: 4 }.object_type(), ObjectType::Irq);
         assert_eq!(

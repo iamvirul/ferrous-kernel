@@ -305,7 +305,7 @@ EXPECTED_STRINGS=(
     "[OK] 26.1) registry: monotonic pids, lookup, unregister, no reuse"
     "[OK] 26.2) caller from the scheduler: kernel task has no capabilities; set_owner works"
     "[OK] 26.3) received quota: delegation 129 refused (EMFILE); target still derives; revoking reopens it"
-    "[OK] 26.4) all 14 capability errors map to their errnos"
+    "[OK] 26.4) all 15 capability errors map to their errnos"
     "[OK] 26.5) handlers validate arguments; a revoked handle is EBADF for remove and delegate"
     "[OK] 26.6) node pool: 4096 derive-and-remove rounds leave it unchanged"
     "[OK] 26.7) a kernel task cannot use a registered process's live capability"

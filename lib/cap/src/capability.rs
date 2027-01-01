@@ -95,6 +95,40 @@ impl Capability {
         }
     }
 
+    /// [`child`](Self::child) for only `count` of its ports or pages, leaving
+    /// out the first `skip` (ADR-0016 §2).
+    ///
+    /// # Errors
+    ///
+    /// - [`CapError::WrongType`] if it names neither ports nor device memory.
+    /// - [`CapError::OutOfRange`] if they are none, or not all its own.
+    /// - [`CapError::InsufficientRights`] if `rights ⊄` its own.
+    pub const fn partial_child(
+        &self,
+        rights: Rights,
+        skip: u64,
+        count: u64,
+    ) -> Result<Self, CapError> {
+        let part = match self.object {
+            ObjectRef::IoPortRange(ports) => match ports.part(skip, count) {
+                Some(part) => ObjectRef::IoPortRange(part),
+                None => return Err(CapError::OutOfRange),
+            },
+            ObjectRef::DeviceMemory(pages) => match pages.part(skip, count) {
+                Some(part) => ObjectRef::DeviceMemory(part),
+                None => return Err(CapError::OutOfRange),
+            },
+            _ => return Err(CapError::WrongType),
+        };
+        match self.child(rights) {
+            Ok(child) => Ok(Self {
+                object: part,
+                ..child
+            }),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The object this capability names.
     pub const fn object(&self) -> ObjectRef {
         self.object
@@ -145,7 +179,7 @@ mod tests {
     use core::num::NonZeroU64;
 
     use super::Capability;
-    use crate::{CapError, ObjectId, ObjectRef, ObjectType, Rights};
+    use crate::{CapError, DeviceRange, ObjectId, ObjectRef, ObjectType, PortRange, Rights};
 
     const EP: ObjectRef = ObjectRef::Endpoint(ObjectId::new(1, 1));
 
@@ -172,6 +206,47 @@ mod tests {
             Capability::new(ObjectRef::Task(ObjectId::new(0, 1)), Rights::ALL),
             Err(CapError::InvalidRights)
         );
+    }
+
+    const IO: Rights = Rights::READ.union(Rights::WRITE);
+
+    #[test]
+    fn a_partial_child_has_fewer_ports_or_pages_and_no_more_rights() {
+        let ports = |first, count| ObjectRef::IoPortRange(PortRange::new(first, count).unwrap());
+        let pages = |base, count| ObjectRef::DeviceMemory(DeviceRange::new(base, count).unwrap());
+        for (whole, part) in [
+            (ports(0x3F8, 8), ports(0x3FA, 3)),
+            (pages(0xFE00_0000, 8), pages(0xFE00_2000, 3)),
+        ] {
+            let cap = Capability::new(whole, IO).unwrap();
+            let child = cap.partial_child(Rights::READ, 2, 3).unwrap();
+            assert_eq!((child.object(), child.rights()), (part, Rights::READ));
+            assert_eq!(cap.partial_child(IO, 0, 8), Ok(cap), "all of it");
+
+            let refused = |skip, count| cap.partial_child(IO, skip, count);
+            assert_eq!(refused(2, 7), Err(CapError::OutOfRange));
+            assert_eq!(refused(0, 0), Err(CapError::OutOfRange));
+            let more = child.partial_child(IO, 0, 1);
+            assert_eq!(more, Err(CapError::InsufficientRights));
+            let wider = child.partial_child(Rights::READ, 0, 4);
+            assert_eq!(wider, Err(CapError::OutOfRange), "not from a parent's");
+        }
+    }
+
+    #[test]
+    fn only_hardware_has_parts() {
+        let objects = [
+            EP,
+            ObjectRef::DebugLog,
+            ObjectRef::FrameAllocator,
+            ObjectRef::Irq { line: 4 },
+            ObjectRef::MemoryRegion(ObjectId::new(1, 1)),
+        ];
+        for object in objects {
+            let cap = Capability::new(object, Rights::NONE).unwrap();
+            let part = cap.partial_child(Rights::NONE, 0, 1);
+            assert_eq!(part, Err(CapError::WrongType), "{object:?}");
+        }
     }
 
     const SEVEN: NonZeroU64 = NonZeroU64::new(7).unwrap();

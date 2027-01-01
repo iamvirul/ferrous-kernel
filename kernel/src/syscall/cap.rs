@@ -37,7 +37,7 @@ pub fn errno(error: CapError) -> SyscallError {
         CapError::WrongType | CapError::InsufficientRights | CapError::AlreadyBadged => {
             SyscallError::Access
         }
-        CapError::InvalidRights => SyscallError::Invalid,
+        CapError::InvalidRights | CapError::OutOfRange => SyscallError::Invalid,
         CapError::TableFull | CapError::ReceiveQuotaFull => SyscallError::TooManyCaps,
         CapError::TreeFull => SyscallError::SystemCapsFull,
         CapError::ObjectGone => SyscallError::NoProcess,
