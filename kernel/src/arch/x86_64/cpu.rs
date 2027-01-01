@@ -135,12 +135,39 @@ pub unsafe fn init_memory_types() {
     assert!(features & 1 << 20 != 0, "the CPU has no no-execute pages");
     wrmsr(IA32_EFER, rdmsr(IA32_EFER) | EFER_NXE);
 
-    if rdmsr(IA32_PAT) != PAT_AFTER_RESET {
-        // Nothing may stay cached under another type: neither lines nor
-        // translations.
+    let change = rdmsr(IA32_PAT) != PAT_AFTER_RESET;
+    if change {
         core::arch::asm!("wbinvd", options(nostack, preserves_flags));
         wrmsr(IA32_PAT, PAT_AFTER_RESET);
+    }
+    // In any case: loading CR3 has left the firmware's global translations.
+    discard_all_translations();
+    if change {
+        // What was cached under another type until now.
         core::arch::asm!("wbinvd", options(nostack, preserves_flags));
+    }
+}
+
+/// Discard every translation that the CPU has cached, also global ones, which
+/// survive loading CR3.
+///
+/// # Safety
+///
+/// CPL 0.
+unsafe fn discard_all_translations() {
+    const CR4_PGE: u64 = 1 << 7;
+    let cr4: u64;
+    core::arch::asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack, preserves_flags));
+    if cr4 & CR4_PGE != 0 {
+        // Turning global translations off discards all, global or not.
+        core::arch::asm!(
+            "mov cr4, {off}",
+            "mov cr4, {as_before}",
+            off = in(reg) cr4 & !CR4_PGE,
+            as_before = in(reg) cr4,
+            options(nostack, preserves_flags),
+        );
+    } else {
         core::arch::asm!(
             "mov {0}, cr3",
             "mov cr3, {0}",
