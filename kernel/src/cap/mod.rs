@@ -364,6 +364,24 @@ impl CapabilitySpace {
         self.derive_as(handle, |cap| cap.badged_child(rights, badge))
     }
 
+    /// [`derive`](Self::derive) from a capability to I/O ports or device
+    /// memory, for only `count` of them, leaving out the first `skip`
+    /// (ADR-0016 §2).
+    ///
+    /// # Errors
+    ///
+    /// As [`derive`](Self::derive), plus those of
+    /// [`Capability::partial_child`].
+    pub fn derive_part(
+        &self,
+        handle: CapHandle,
+        rights: Rights,
+        skip: u64,
+        count: u64,
+    ) -> Result<CapHandle, CapError> {
+        self.derive_as(handle, |cap| cap.partial_child(rights, skip, count))
+    }
+
     fn derive_as(
         &self,
         handle: CapHandle,

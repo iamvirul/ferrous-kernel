@@ -104,6 +104,8 @@ pub enum ObjectType { Null = 0, Process = 1, Task = 2, Endpoint = 3,
   processes in 2.3.4, endpoints in 2.4.1, memory regions when they become objects.
 - **Hardware resources** (`IoPortRange`, `Irq`) carry their range directly. They are
   never destroyed, and revoking access to them is a derivation-tree operation (2.3.2).
+  [ADR-0016](ADR-0016-driver-hardware-access.md) defines how they are used, stores the last port
+  instead of `count`, and adds `DeviceMemory` (type 10).
 - The enum is **exhaustive** (no `#[non_exhaustive]`). Adding a kind therefore forces a
   compile-time review of every `match`, including the authorization checks.
 

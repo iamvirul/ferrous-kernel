@@ -25,7 +25,7 @@ pub mod elf;
 mod init_smoke;
 pub mod process;
 pub mod program;
-mod program_smoke;
+pub(crate) mod program_smoke;
 pub mod registry;
 pub mod task;
 

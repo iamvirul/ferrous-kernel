@@ -305,7 +305,7 @@ EXPECTED_STRINGS=(
     "[OK] 26.1) registry: monotonic pids, lookup, unregister, no reuse"
     "[OK] 26.2) caller from the scheduler: kernel task has no capabilities; set_owner works"
     "[OK] 26.3) received quota: delegation 129 refused (EMFILE); target still derives; revoking reopens it"
-    "[OK] 26.4) all 14 capability errors map to their errnos"
+    "[OK] 26.4) all 15 capability errors map to their errnos"
     "[OK] 26.5) handlers validate arguments; a revoked handle is EBADF for remove and delegate"
     "[OK] 26.6) node pool: 4096 derive-and-remove rounds leave it unchanged"
     "[OK] 26.7) a kernel task cannot use a registered process's live capability"
@@ -399,6 +399,16 @@ EXPECTED_STRINGS=(
     "[OK] 32.7) a failed start leaves nothing: bad images, full tables, and out of memory at each of"
     "[OK] 32.8) a status is collected once, or by all who wait; orphans clean up"
     "[OK] Program smoke test complete"
+
+    # Phase 3.1.1 — hardware access for drivers
+    "[OK] 33.1) a part of ports or device memory is never more than the whole"
+    "[OK] 33.2) no hardware without attaching it, and no attaching without the rights"
+    "[OK] 33.3) a driver uses the port it attached, and none next to it"
+    "[OK] 33.4) drivers that take turns have their own ports only"
+    "[OK] 33.5) access to ports ends with the capability, at once"
+    "[OK] 33.6) device memory: only the pages, only the rights, never code, until revoked"
+    "[OK] 33.7) limits and a lack of memory leave nothing behind"
+    "[OK] Driver hardware access smoke test complete"
 
     # Phase 2.5.1, 2.5.3 — init and the programs it starts (ADR-0003 §6).
     # The kernel's own lines; the programs' are below, in debug builds only.

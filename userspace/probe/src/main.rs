@@ -10,7 +10,7 @@ use core::arch::asm;
 use ferrous_syscall::{decode_result, SyscallNumber};
 use ferrous_userspace::syscall::{self, Accept, Handle};
 use ferrous_userspace::{
-    entry, set_panic_log, ExitStatus, Message, Rights, SyscallError, BOOTSTRAP,
+    entry, port, set_panic_log, ExitStatus, Message, Rights, SyscallError, BOOTSTRAP,
 };
 
 entry!(main);
@@ -40,6 +40,7 @@ fn main() -> i32 {
         orders::SET_FLAGS => set_flags(),
         orders::HOARD => hoard(&order),
         orders::START_ANOTHER => start_another(&order),
+        orders::DRIVE => drive(),
         _ => {
             crash(&order);
             CONFUSED
@@ -137,6 +138,85 @@ fn hoard(order: &Message) -> i32 {
         Err(error) => return error as i32,
     }
     CONFUSED
+}
+
+/// A driver that does one thing at a time, as it is told.
+fn drive() -> i32 {
+    let mut report = Message {
+        word_count: 2,
+        ..Message::default()
+    };
+    loop {
+        let Ok(order) = syscall::call_endpoint(BOOTSTRAP, &report, EVERYTHING) else {
+            return CONFUSED;
+        };
+        let [first, second, third, ..] = order.words;
+        let handle = Handle::from_raw(match order.cap_count {
+            0 => first,
+            _ => order.caps[0],
+        });
+        // SAFETY: the parent tells only to touch what it gave, or what the CPU
+        // must refuse.
+        let result = unsafe {
+            match order.label {
+                orders::ATTACH => syscall::io_attach(handle),
+                orders::REMOVE => syscall::cap_remove(handle).map(|()| 0),
+                orders::REVOKE => syscall::cap_revoke(handle),
+                orders::WRITE_PORT => {
+                    port::write(first as u16, second as u8);
+                    Ok(0)
+                }
+                orders::READ_PORT => Ok(port::read(first as u16).into()),
+                orders::WRITE_MEMORY => {
+                    (first as *mut u32).write_volatile(second as u32);
+                    Ok(0)
+                }
+                orders::READ_MEMORY => Ok((first as *const u32).read_volatile().into()),
+                orders::EXECUTE => {
+                    asm!("call {}", in(reg) first, clobber_abi("sysv64"));
+                    Ok(0)
+                }
+                orders::TAKE_TURNS => return take_turns(&order),
+                orders::EXIT => return first as i32,
+                _ => return CONFUSED,
+            }
+        };
+        if matches!(order.label, orders::ATTACH | orders::REMOVE) {
+            // SAFETY: as above.
+            unsafe {
+                if second != 0 {
+                    port::read(second as u16);
+                }
+                if third != 0 {
+                    (third as *const u32).read_volatile();
+                }
+            }
+        }
+        report.words[0] = result.map_or_else(|error| error as u64, |_| 0);
+        report.words[1] = result.unwrap_or(0);
+    }
+}
+
+fn take_turns(order: &Message) -> i32 {
+    let [scratch, rounds, read_back, forbidden, ..] = order.words;
+    let mut wrong = 0;
+    for round in 0..rounds {
+        // Different from what the other values are, and never 0 or 0xFF.
+        let value = 0x40 | (round as u8 & 0x3F);
+        // SAFETY: the parent chose a port that does nothing with what is
+        // written to it.
+        unsafe { port::write(scratch as u16, value) };
+        syscall::yield_now();
+        // SAFETY: as above.
+        if read_back != 0 && unsafe { port::read(scratch as u16) } != value {
+            wrong += 1;
+        }
+    }
+    if forbidden != 0 {
+        // SAFETY: the CPU must refuse.
+        unsafe { port::read(forbidden as u16) };
+    }
+    wrong
 }
 
 /// Returns only if nothing bad happened.

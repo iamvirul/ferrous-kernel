@@ -67,6 +67,7 @@ What the issues leave open or contradict:
 | below `0x0080_0000_0000` (512 GiB) | the kernel's identity map, shared by all, not accessible to users |
 | `0x1000_0000_0000` | the program, where it is linked |
 | `0x2000_0000_0000` | the stack: 64 KiB, with nothing mapped on either side |
+| `0x5000_0000_0000` | device memory ([ADR-0016](ADR-0016-driver-hardware-access.md)) |
 | `0x6000_0000_0000` | message buffers (ADR-0014) |
 
 - `AddressSpace::new` sets up the shared parts, and `map_region` **refuses to touch them**. A program
@@ -273,7 +274,8 @@ Numbers stay as ADR-0007 and its successors assigned them. The four in #85 exist
   init decides who holds it. Resource groups come in Phase 4.
 - **A program that never ends cannot be stopped,** because there is no kill. *Mitigation:* `CONTROL` on
   the process capability is reserved for it, and preemption keeps the others running.
-- **Data pages are executable** until the kernel uses the no-execute bit (Phase 3).
+- **Data pages are executable** until the kernel uses the no-execute bit for them. (ADR-0016 enables it,
+  but only uses it for device memory.)
 - **Revoking a process capability does not end a wait** that uses it. The waiter learns the status once.
 - **Correct on one CPU only,** like ADR-0013.
 

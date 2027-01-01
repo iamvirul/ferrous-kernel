@@ -105,6 +105,24 @@ pub fn cap_derive_endpoint(endpoint: Handle, rights: Rights, badge: u64) -> Resu
     call(SyscallNumber::CapDeriveEndpoint, args).map(Handle)
 }
 
+/// A copy of a capability to I/O ports or device memory for only `count` of its
+/// ports or pages, leaving out the first `skip`.
+pub fn cap_derive_part(handle: Handle, rights: Rights, skip: u64, count: u64) -> Result<Handle> {
+    let args = [handle.0, rights.bits().into(), skip, count, 0];
+    call(SyscallNumber::CapDerivePart, args).map(Handle)
+}
+
+/// Start using I/O ports or device memory. Returns the first port, or the
+/// address of the first byte. Needs `READ` and `WRITE` for ports, and `READ`
+/// for device memory, which can be written to only with `WRITE`.
+///
+/// It ends when this capability is removed, or it or one it was copied from is
+/// revoked. After that, touching the hardware ends the program, unless another
+/// capability that it has attached covers the same port.
+pub fn io_attach(handle: Handle) -> Result<u64> {
+    call(SyscallNumber::IoAttach, [handle.0, 0, 0, 0, 0])
+}
+
 /// Take a capability, and every copy made of it, away from everyone. Returns
 /// how many there were.
 pub fn cap_revoke(handle: Handle) -> Result<u64> {

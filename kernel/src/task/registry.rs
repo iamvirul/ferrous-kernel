@@ -281,6 +281,7 @@ pub fn unregister(pid: ProcessId) -> Option<Arc<Process>> {
         orphan_children_of(pid);
         crate::ipc::close_owned_by(pid);
         crate::ipc::buffer::release_owned_by(pid);
+        crate::io::detach_all_of(pid);
     }
     removed
 }

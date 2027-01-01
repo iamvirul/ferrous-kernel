@@ -53,6 +53,7 @@ use super::{
 use crate::memory::frame_allocator::PhysFrame;
 // Upper bound (exclusive) of user virtual addresses; owned by the syscall ABI
 // so the kernel and its user-pointer validation share one definition.
+use ferrous_cap::{is_device_window, DEVICE_WINDOW};
 use ferrous_ipc::{is_buffer_window, BUFFER_WINDOW};
 use ferrous_syscall::USER_SPACE_END;
 
@@ -560,16 +561,32 @@ unsafe fn flush_if_active(pml4_phys: u64, virt: VirtualAddress) {
 }
 
 // ---------------------------------------------------------------------------
-// The message-buffer window (ADR-0014 §3)
+// The windows for message buffers (ADR-0014 §3) and device memory (ADR-0016 §3)
 // ---------------------------------------------------------------------------
 
-/// What the owner of a buffer page may do with it.
+/// What the owner of a page in a window may do with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowAccess {
-    /// Received buffers.
+    /// Received buffers, and device memory without `WRITE`.
     ReadOnly,
-    /// Buffers the process created.
+    /// Buffers the process created, and device memory with `WRITE`.
     ReadWrite,
+}
+
+impl WindowAccess {
+    const fn flags(self) -> u64 {
+        let writable = match self {
+            WindowAccess::ReadOnly => 0,
+            WindowAccess::ReadWrite => flags::WRITABLE,
+        };
+        flags::PRESENT | flags::USER_ACCESSIBLE | writable
+    }
+}
+
+/// `true` if the page at `virt` is in one of the windows.
+fn is_in_window(virt: VirtualAddress) -> bool {
+    let (start, end) = (virt.as_u64(), virt.as_u64() + 1);
+    is_buffer_window(start, end) || is_device_window(start, end)
 }
 
 /// Map `phys` at `virt`, inside the buffer window of the address space
@@ -594,23 +611,43 @@ pub unsafe fn map_window_page(
     access: WindowAccess,
 ) -> Result<(), MapError> {
     debug_assert!(is_buffer_window(virt.as_u64(), virt.as_u64() + 1));
-    let writable = match access {
-        WindowAccess::ReadOnly => 0,
-        WindowAccess::ReadWrite => flags::WRITABLE,
-    };
-    let entry_flags = flags::PRESENT | flags::USER_ACCESSIBLE | writable;
     // The page was not present, so there is no translation to discard.
+    map_4k_into(pml4_phys, virt, phys, access.flags(), &mut GlobalFrameAlloc)
+}
+
+/// Map the page of device memory at `phys` at `virt`, inside the window for
+/// device memory. It is not cached, because reading or writing a register is
+/// an action, and it cannot be executed.
+///
+/// # Errors
+///
+/// As [`map_window_page`].
+///
+/// # Safety
+///
+/// As [`map_window_page`], except that `phys` must be a device's, not a frame.
+/// `EFER.NXE` must be set.
+pub unsafe fn map_device_page(
+    pml4_phys: u64,
+    virt: VirtualAddress,
+    phys: u64,
+    access: WindowAccess,
+) -> Result<(), MapError> {
+    debug_assert!(is_device_window(virt.as_u64(), virt.as_u64() + 1));
+    // With the PAT as it is after reset, both bits together are "uncacheable".
+    const UNCACHED: u64 = flags::NO_CACHE | flags::WRITE_THROUGH;
+    let entry_flags = access.flags() | UNCACHED | flags::NO_EXECUTE;
     map_4k_into(pml4_phys, virt, phys, entry_flags, &mut GlobalFrameAlloc)
 }
 
-/// Unmap the page at `virt`, inside the buffer window. Neither its frame nor
+/// Unmap the page at `virt`, inside one of the windows. Neither its frame nor
 /// any page table is freed. Does nothing if it is not mapped.
 ///
 /// # Safety
 ///
 /// As [`map_window_page`].
 pub unsafe fn unmap_window_page(pml4_phys: u64, virt: VirtualAddress) {
-    debug_assert!(is_buffer_window(virt.as_u64(), virt.as_u64() + 1));
+    debug_assert!(is_in_window(virt));
     let mut table = pml4_phys;
     for index in [virt.pml4_index(), virt.pdpt_index(), virt.pd_index()] {
         let entry = *(*(table as *const PageTable)).entry(index);
@@ -623,22 +660,24 @@ pub unsafe fn unmap_window_page(pml4_phys: u64, virt: VirtualAddress) {
     flush_if_active(pml4_phys, virt);
 }
 
-/// Free the page tables under the buffer window. They are kept while the
+/// Free the page tables under the windows. They are kept while the
 /// address space lives, so only `destroy` calls this.
 ///
 /// # Safety
 ///
-/// As [`map_window_page`], and no page of the window may be mapped.
+/// As [`map_window_page`], and no page of the windows may be mapped.
 unsafe fn free_window_tables(pml4_phys: u64) {
-    let window = VirtualAddress::try_new(BUFFER_WINDOW).expect("canonical");
     let pml4 = &mut *(pml4_phys as *mut PageTable);
-    // Nothing else can be under this PML4 entry except regions next to the
-    // window, and `destroy` has freed those with their tables.
-    let pdpt = core::mem::replace(
-        pml4.entry_mut(window.pml4_index()),
-        PageTableEntry::new(0, 0),
-    );
-    free_table_tree(pdpt, 3);
+    for window in [BUFFER_WINDOW, DEVICE_WINDOW] {
+        let window = VirtualAddress::try_new(window).expect("canonical");
+        // Nothing else can be under this PML4 entry except regions next to the
+        // window, and `destroy` has freed those with their tables.
+        let pdpt = core::mem::replace(
+            pml4.entry_mut(window.pml4_index()),
+            PageTableEntry::new(0, 0),
+        );
+        free_table_tree(pdpt, 3);
+    }
 }
 
 /// Free the table that `entry` points to, and `levels - 1` levels of tables
@@ -657,7 +696,7 @@ unsafe fn free_table_tree(entry: PageTableEntry, levels: u32) {
         if levels > 1 {
             free_table_tree(below, levels - 1);
         } else {
-            debug_assert!(!below.is_present(), "a buffer is still mapped");
+            debug_assert!(!below.is_present(), "a buffer or device is still mapped");
         }
     }
     if let Some(frame) = PhysFrame::from_addr(entry.phys_addr()) {
@@ -799,7 +838,8 @@ impl AddressSpace {
             return Err(RegionMapError::Misaligned);
         }
 
-        if base < IDENTITY_MAP_END || is_buffer_window(base, base + region.size as u64) {
+        let end = base + region.size as u64;
+        if base < IDENTITY_MAP_END || is_buffer_window(base, end) || is_device_window(base, end) {
             return Err(RegionMapError::Reserved);
         }
 
@@ -1107,8 +1147,14 @@ pub unsafe fn smoke_test() {
         aspace.map_region(bad_range).is_err(),
         "kernel-range address must be rejected"
     );
-    // The kernel's identity map, up to its last page.
-    for base in [0, 0x40_0000, IDENTITY_MAP_END - PAGE_SIZE as u64] {
+    // The kernel's identity map, up to its last page, and the windows.
+    for base in [
+        0,
+        0x40_0000,
+        IDENTITY_MAP_END - PAGE_SIZE as u64,
+        BUFFER_WINDOW,
+        DEVICE_WINDOW,
+    ] {
         let shared = VirtualRegion {
             base: VirtualAddress::try_new(base).unwrap(),
             size: PAGE_SIZE,

@@ -2,7 +2,10 @@
 
 use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
+use ferrous_cap::PortSet;
+
 use super::ProcessId;
+use crate::sync::IrqSpinLock;
 
 // ---------------------------------------------------------------------------
 // TaskId
@@ -300,6 +303,10 @@ pub struct TaskControlBlock {
     /// use the kernel root. Atomic so `scheduler::adopt_address_space` can
     /// change it through the shared task table (ADR-0013 §5).
     page_table_root: AtomicU64,
+    /// The I/O ports that the program may access while this task runs: what
+    /// its process has attached (ADR-0016 §3). Cached here, so that a context
+    /// switch needs no lookup.
+    ports: IrqSpinLock<PortSet>,
     /// x87 / SSE state, saved while the task is switched out (ADR-0008 §5).
     /// Crate-private: safe code outside the kernel must not be able to
     /// corrupt a resumable state.
@@ -372,6 +379,7 @@ impl TaskControlBlock {
             time_slice: Self::DEFAULT_TIME_SLICE,
             owner_pid: AtomicU64::new(owner_pid.as_u64()),
             page_table_root: AtomicU64::new(page_table_root),
+            ports: IrqSpinLock::new(PortSet::EMPTY),
             fpu: FpuState::initial(),
             cpu_ticks: AtomicU64::new(0),
         }
@@ -429,6 +437,15 @@ impl TaskControlBlock {
     /// loads CR3 with it.
     pub(crate) fn set_page_table_root(&self, root: u64) {
         self.page_table_root.store(root, Ordering::Release);
+    }
+
+    /// The I/O ports that the program may access while this task runs.
+    pub(crate) fn ports(&self) -> PortSet {
+        *self.ports.lock()
+    }
+
+    pub(crate) fn set_ports(&self, ports: PortSet) {
+        *self.ports.lock() = ports;
     }
 
     /// Timer ticks this task has spent running.

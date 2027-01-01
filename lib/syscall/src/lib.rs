@@ -110,6 +110,12 @@ pub enum SyscallNumber {
     /// `sys_process_wait(process) -> status`: blocks until it has ended. The
     /// result is an [`ExitStatus`] (ADR-0003 §5).
     ProcessWait = 20,
+    /// `sys_cap_derive_part(handle, rights, skip, count) -> new handle`: only
+    /// some of the I/O ports or device memory pages (ADR-0016 §2).
+    CapDerivePart = 21,
+    /// `sys_io_attach(handle) -> first port or address`: let this process use
+    /// its I/O ports or device memory (ADR-0016 §3).
+    IoAttach = 22,
 }
 
 /// Flag for `sys_ipc_receive` and `sys_ipc_call`: take a buffer that comes
@@ -151,6 +157,8 @@ impl TryFrom<u64> for SyscallNumber {
             18 => Ok(Self::CapDeriveEndpoint),
             19 => Ok(Self::ProcessSpawn),
             20 => Ok(Self::ProcessWait),
+            21 => Ok(Self::CapDerivePart),
+            22 => Ok(Self::IoAttach),
             _ => Err(SyscallError::NoSys),
         }
     }
@@ -550,6 +558,11 @@ mod tests {
         );
         assert_eq!(SyscallNumber::try_from(19), Ok(SyscallNumber::ProcessSpawn));
         assert_eq!(SyscallNumber::try_from(20), Ok(SyscallNumber::ProcessWait));
+        assert_eq!(
+            SyscallNumber::try_from(21),
+            Ok(SyscallNumber::CapDerivePart)
+        );
+        assert_eq!(SyscallNumber::try_from(22), Ok(SyscallNumber::IoAttach));
     }
 
     #[test]
@@ -575,6 +588,8 @@ mod tests {
             SyscallNumber::CapDeriveEndpoint,
             SyscallNumber::ProcessSpawn,
             SyscallNumber::ProcessWait,
+            SyscallNumber::CapDerivePart,
+            SyscallNumber::IoAttach,
         ] {
             assert_eq!(SyscallNumber::try_from(nr.as_u64()), Ok(nr));
         }
@@ -587,7 +602,7 @@ mod tests {
 
     #[test]
     fn unknown_numbers_return_enosys() {
-        for raw in [21, 0xFFFF, u64::MAX] {
+        for raw in [23, 0xFFFF, u64::MAX] {
             assert_eq!(SyscallNumber::try_from(raw), Err(SyscallError::NoSys));
         }
     }

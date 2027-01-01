@@ -9,6 +9,23 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+#### Phase 3.1.1 - Hardware Access for Drivers (ADR-0016)
+- Capabilities to ranges of I/O ports and of device memory. `sys_cap_derive_part` (21)
+  makes a copy for a part of the range; `sys_io_attach` (22) lets the calling process use
+  the hardware directly
+- The CPU enforces it: an I/O permission bitmap in the TSS that follows the running task,
+  and device memory mapped uncached and never executable. The kernel now enables
+  no-execute pages, and refuses to run on a CPU without them
+- Revoking a capability ends the access of everyone who attached it or a copy of it, before
+  the system call returns. Removing one ends only the caller's own; copies that were passed
+  on keep working
+- An access that no live attachment allows ends the program, and nothing else
+- `ferrous_userspace::port`, for drivers
+- No program is given any hardware yet: that is #108
+- Boot self-test 33.1–33.7, in which an ordinary program is the driver
+
 ---
 
 ## [0.2.0] - 2026-12-25

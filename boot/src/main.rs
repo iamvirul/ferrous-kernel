@@ -1993,6 +1993,11 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
             ferrous_kernel::task::program_smoke_test();
             serial_write_str("[OK] Program smoke test complete\r\n");
 
+            // Phase 3.1.1 — hardware access for drivers (ADR-0016).
+            serial_write_str("\r\n[...] Driver hardware access smoke test (Phase 3.1.1)\r\n");
+            ferrous_kernel::io::smoke_test();
+            serial_write_str("[OK] Driver hardware access smoke test complete\r\n");
+
             // Phase 2.5.1 — init, the first program. It starts the others, and
             // the machine halts when it ends (ADR-0003 §6). The boot task has
             // nothing left to do.

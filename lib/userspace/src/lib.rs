@@ -6,6 +6,7 @@
 //!   `sys_cap_delegate` needs a pid, which programs never learn. They pass
 //!   capabilities in messages.
 //! - [`log!`] writes a formatted line to the kernel log.
+//! - [`port`] is for drivers: I/O ports that this process has attached.
 //!
 //! There is no allocator and no standard library. A program starts with a
 //! capability to itself and at most one more, [`BOOTSTRAP`], which its parent
@@ -28,6 +29,7 @@
 #![cfg(target_arch = "x86_64")]
 
 mod console;
+pub mod port;
 pub mod syscall;
 
 pub use console::{log_line, set_panic_log};

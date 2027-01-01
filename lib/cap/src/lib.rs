@@ -13,6 +13,8 @@
 //! | [`Capability`] | Kernel-only value: typed object reference + rights, and a badge for endpoints |
 //! | [`ObjectRef`] / [`ObjectId`] / [`ObjectType`] | What a capability names |
 //! | [`ObjectTable`] | Generation-checked storage for one kind of object (ADR-0006) |
+//! | [`PortRange`] / [`DeviceRange`] | Hardware a driver can be given (ADR-0016) |
+//! | [`PortSet`] / [`PortBitmap`] | The ports of a process, and the form in which the CPU checks them |
 //! | [`Rights`] | Fixed rights bits with per-type validity masks |
 //! | [`CapHandle`] | User-space name for a slot: index + slot generation |
 //! | [`CapabilityTable`] | Fixed 256-slot per-process table; slot 0 is null |
@@ -35,6 +37,7 @@ extern crate std;
 mod capability;
 mod derivation;
 mod handle;
+mod hardware;
 mod manifest;
 mod object;
 mod object_table;
@@ -44,6 +47,10 @@ mod table;
 pub use capability::Capability;
 pub use derivation::{DerivationTree, NodeId};
 pub use handle::CapHandle;
+pub use hardware::{
+    device_address, is_device_window, DeviceRange, PortBitmap, PortRange, PortSet, PortSetFull,
+    DEVICE_PAGE_SIZE, DEVICE_WINDOW, MAX_ATTACHMENTS, MAX_DEVICE_PAGES, MAX_PORT_RANGES,
+};
 pub use manifest::{Grant, INIT_MANIFEST, SELF_RIGHTS};
 pub use object::{ObjectId, ObjectRef, ObjectType};
 pub use object_table::{ObjectTable, ObjectTableFull};
@@ -91,11 +98,14 @@ pub enum CapError {
     /// The endpoint capability has a badge, which cannot be changed
     /// (ADR-0015 §1).
     AlreadyBadged = 13,
+    /// The ports or pages asked for are not all part of the capability's own
+    /// (ADR-0016 §2).
+    OutOfRange = 14,
 }
 
 impl CapError {
     /// Number of variants; sizes per-error counters.
-    pub const COUNT: usize = 14;
+    pub const COUNT: usize = 15;
 
     /// Every variant, in discriminant order (`ALL[e.index()] == e`).
     pub const ALL: [CapError; Self::COUNT] = [
@@ -113,6 +123,7 @@ impl CapError {
         CapError::TreeFull,
         CapError::ReceiveQuotaFull,
         CapError::AlreadyBadged,
+        CapError::OutOfRange,
     ];
 
     /// Dense index in `0..COUNT`, for per-error counters.

@@ -238,11 +238,17 @@ Every milestone must advance these core goals:
 
 **Goal:** Move components out of kernel, prove isolation works.
 
+### Architecture Decisions
+
+| ADR | Title | Status |
+|-----|-------|--------|
+| ADR-0016 | [Hardware Access for Drivers](adr/ADR-0016-driver-hardware-access.md) | Accepted |
+
 ### Milestones
 
 #### 3.1 - User-Space Driver Framework
-- [ ] Driver capability model
-- [ ] MMIO/PIO access control via capabilities
+- [x] Driver capability model (#107, ADR-0016)
+- [ ] MMIO/PIO access control via capabilities (#108: enforced since #107; left are the table of devices and init's first capabilities)
 - [ ] Interrupt routing to user-space
 - [ ] DMA buffer management (safe)
 

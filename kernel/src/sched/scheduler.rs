@@ -28,11 +28,13 @@ use alloc::boxed::Box;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+use ferrous_cap::PortSet;
 use ferrous_sched::{RoundRobin, RunQueueError, SleepQueue, SwitchReason};
 
 use super::switch::{init_kernel_task_context, switch_to};
 use super::RUN_QUEUE_CAPACITY;
 use crate::arch::x86_64::cpu::{disable_interrupts, irq_disable_depth, InterruptGuard};
+use crate::arch::x86_64::gdt;
 use crate::memory::address_space::{active_pml4_phys, load_page_table_root};
 use crate::sync::IrqSpinLock;
 use crate::task::{ProcessId, TaskControlBlock, TaskId, TaskPriority, TaskState};
@@ -439,6 +441,23 @@ pub fn current_owner() -> Option<ProcessId> {
 /// [`SchedError::NoSuchTask`] if `id` does not name a created task.
 pub fn set_owner(id: TaskId, pid: ProcessId) -> Result<(), SchedError> {
     with_tcb(id, |t| t.set_owner_pid(pid)).ok_or(SchedError::NoSuchTask)
+}
+
+/// Let the program of process `pid` access exactly `ports`, at once if it is
+/// running (ADR-0016 §3).
+pub fn set_ports(pid: ProcessId, ports: PortSet) {
+    let irq = disable_interrupts();
+    for slot in 0..MAX_TASKS {
+        let id = TaskId::new(slot as u64);
+        let is_its = with_tcb(id, |t| t.owner_pid() == pid) == Some(true);
+        if !is_its {
+            continue;
+        }
+        with_tcb(id, |t| t.set_ports(ports));
+        if current_task() == Some(id) {
+            gdt::allow_ports(&ports, &irq);
+        }
+    }
 }
 
 /// Move the running task into the address space rooted at `root`: load CR3

@@ -1,6 +1,6 @@
 // What the probe can be told to do. Included by the program and by the kernel
-// self-test that starts it (`kernel/src/task/program_smoke.rs`), so that both
-// mean the same.
+// self-tests that start it (`kernel/src/task/program_smoke.rs` and
+// `kernel/src/io/smoke.rs`), so that both mean the same.
 //
 // The probe calls its bootstrap endpoint. The label of the answer is one of
 // these orders.
@@ -18,6 +18,10 @@ pub const HOARD: u64 = 4;
 /// Cap 0 allows allocating memory and may be passed on. Exits with the number of the first check
 /// that failed.
 pub const START_ANOTHER: u64 = 5;
+/// Be a driver: call again and again for one of the orders from `ATTACH` on, and
+/// say with the next call how it went. Word 0 is then 0 or the error, and word 1
+/// the result. Any other order ends it.
+pub const DRIVE: u64 = 6;
 
 /// Read address 0.
 pub const READ_NULL: u64 = 10;
@@ -37,3 +41,26 @@ pub const DIVIDE: u64 = 16;
 pub const TRAP: u64 = 17;
 /// Use a stack pointer that is no address.
 pub const LOSE_STACK: u64 = 18;
+
+/// Attach the hardware of cap 0, or of the handle in word 0. Then, before
+/// anything else can run, read the port in word 1 and the address in word 2, if
+/// they are not 0.
+pub const ATTACH: u64 = 30;
+/// Write word 1 to the port in word 0.
+pub const WRITE_PORT: u64 = 31;
+/// Read the port in word 0.
+pub const READ_PORT: u64 = 32;
+/// Write word 1, 32 bits, to the address in word 0.
+pub const WRITE_MEMORY: u64 = 33;
+/// Read 32 bits at the address in word 0.
+pub const READ_MEMORY: u64 = 34;
+/// Jump to the address in word 0.
+pub const EXECUTE: u64 = 35;
+/// Remove the capability in word 0. Then read as `ATTACH` does.
+pub const REMOVE: u64 = 36;
+/// Revoke the capability in word 0.
+pub const REVOKE: u64 = 37;
+/// Write to the port in word 0 and yield, as often as word 1 says. If word 2 is
+/// not 0, read each value back after the yield. Then read the port in word 3, if
+/// it is not 0. Exits with the number of values that were wrong.
+pub const TAKE_TURNS: u64 = 38;

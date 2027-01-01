@@ -105,7 +105,7 @@ pub unsafe fn init_kernel_task_context(tcb: &mut TaskControlBlock, entry: fn() -
 pub unsafe fn switch_to(
     prev: *mut TaskControlBlock,
     next: *const TaskControlBlock,
-    _irq: &InterruptGuard,
+    irq: &InterruptGuard,
 ) {
     assert!(
         !core::ptr::eq(prev, next),
@@ -127,7 +127,7 @@ pub unsafe fn switch_to(
 
     // Everything we need from `next`, read through short-lived borrows that
     // end before the switch.
-    let (next_stack_top, next_root, next_wants_interrupts) = {
+    let (next_stack_top, next_root, next_wants_interrupts, next_ports) = {
         // SAFETY: valid per the caller contract; the borrow ends at the end
         // of this block, before any suspension.
         let next_ref = &*next;
@@ -147,6 +147,7 @@ pub unsafe fn switch_to(
             next_ref.stack_top() as u64,
             next_ref.page_table_root(),
             next_ref.registers.rflags & cpu::RFLAGS_IF != 0,
+            next_ref.ports(),
         )
     };
 
@@ -162,6 +163,8 @@ pub unsafe fn switch_to(
         gdt::TSS.rsp0 = next_stack_top;
         core::ptr::addr_of_mut!(cpu::CPU_LOCAL.kernel_stack).write(next_stack_top & !0xF);
     }
+    //    And the I/O ports that its program may access.
+    gdt::allow_ports(&next_ports, irq);
 
     // 2. Address space, only on change.
     if next_root != active_pml4_phys() {
@@ -197,7 +200,7 @@ pub unsafe fn switch_to(
 
     // 4. Registers (integer and x87/SSE) and stack. Field pointers come
     //    from `addr_of_mut!` / `addr_of!`, so no reference outlives this line.
-    // SAFETY: interrupts are disabled (`_irq`); the pointers are valid and
+    // SAFETY: interrupts are disabled (`irq`); the pointers are valid and
     // distinct (contract, asserted above); `next` is resumable (contract and
     // the rip assertion), and its FPU image came from FXSAVE or
     // `FpuState::initial`; its memory is mapped (above). `FpuState` is
