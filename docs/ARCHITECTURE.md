@@ -471,15 +471,12 @@ Ferrous provides a capability-based system call interface:
 
 ### Device Access
 
-**MMIO (Memory-Mapped I/O)**:
-- User-space drivers access MMIO via capabilities
-- Kernel validates MMIO addresses
-- Observability events for all MMIO access
-
-**PIO (Port I/O)**:
-- x86_64 specific
-- User-space drivers access PIO via capabilities
-- Kernel validates port ranges
+**Registers** ([ADR-0016](adr/ADR-0016-driver-hardware-access.md), `kernel/src/io/`, Phase 3.1.1):
+- A capability names a range of I/O ports or of device memory pages. `sys_cap_derive_part` (21) makes one for a part of it, never for more
+- `sys_io_attach` (22) lets the calling process use it. After that, its program accesses the registers directly, and the CPU enforces the limits: ports with the I/O permission bitmap in the TSS, which follows the running task, and device memory with page tables, uncached and never executable
+- Revoking or removing the capability ends the access before the system call returns. The next one ends the program
+- Every attachment and its end is logged (`io.attach`, `io.detach`). Single register accesses are not, because the kernel does not see them
+- No program holds such a capability yet. Which devices exist, and who gets them first, is #108
 
 **DMA (Direct Memory Access)**:
 - DMA buffers are capability-controlled

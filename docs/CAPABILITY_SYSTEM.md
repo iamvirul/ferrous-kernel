@@ -191,7 +191,7 @@ Grant access to specific kernel objects (endpoints, files, devices, memory regio
 **Examples**:
 - **Endpoint Capability**: Send/receive messages on an IPC endpoint
 - **Memory Capability**: Map/unmap a memory region
-- **Device Capability**: Access a hardware device (MMIO/PIO)
+- **Device Capability**: Access a hardware device (MMIO/PIO), as defined by [ADR-0016](adr/ADR-0016-driver-hardware-access.md)
 - **File Capability**: Read/write a file (future)
 
 **Structure**:
