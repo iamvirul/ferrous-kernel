@@ -1,10 +1,12 @@
-//! Syscalls for hardware access (ADR-0016). Passing hardware on and taking it
+//! Syscalls for hardware access (ADR-0016, ADR-0017). Passing hardware on and taking it
 //! back need none of their own: that is what messages, `sys_cap_revoke` and
 //! `sys_cap_remove` do with every capability.
 
+use ferrous_cap::DeviceKind;
 use ferrous_syscall::{SyscallError, SyscallResult};
 
 use super::cap::{caller, errno, handle_arg, rights_arg};
+use crate::io::devices::{self, OpenError};
 use crate::io::{self, IoError};
 
 fn io_errno(error: IoError) -> SyscallError {
@@ -34,4 +36,17 @@ pub fn sys_io_attach(handle: u64) -> SyscallResult {
     let handle = handle_arg(handle)?;
     let process = caller()?;
     io::attach(&process, handle).map_err(io_errno)
+}
+
+/// `sys_device_open(devices, kind) -> handle`: a capability to the registers of
+/// the device of this kind, derived from the authority `devices`.
+pub fn sys_device_open(authority: u64, kind: u64) -> SyscallResult {
+    let authority = handle_arg(authority)?;
+    let kind = DeviceKind::from_u64(kind).ok_or(SyscallError::Invalid)?;
+    let process = caller()?;
+    match devices::open(process.capabilities(), authority, kind) {
+        Ok(device) => Ok(device.raw()),
+        Err(OpenError::NotFound) => Err(SyscallError::NoDevice),
+        Err(OpenError::Capability(error)) => Err(errno(error)),
+    }
 }

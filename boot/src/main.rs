@@ -1932,6 +1932,11 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
             ferrous_kernel::syscall::cap_smoke_test();
             serial_write_str("[OK] Capability syscall smoke test complete\r\n");
 
+            // Phase 3.1.2 — which devices there are (ADR-0017).
+            // SAFETY: Step 7 identity-mapped all memory that the map knows, and
+            // no program has run yet. Called once.
+            unsafe { ferrous_kernel::io::devices::discover(boot_info, &kmap) };
+
             // Phase 2.3.4 — initial capability space (ADR-0012). Creates the
             // init process that the ring-3 program runs as below.
             serial_write_str("\r\n[...] Initial capability space smoke test (Phase 2.3.4)\r\n");
@@ -2002,6 +2007,11 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
             ferrous_kernel::io::smoke_test();
             serial_write_str("[OK] Driver hardware access smoke test complete\r\n");
 
+            // Phase 3.1.2 — devices, and init's authority to open them.
+            serial_write_str("\r\n[...] Device table smoke test (Phase 3.1.2)\r\n");
+            ferrous_kernel::io::devices_smoke_test(&kmap);
+            serial_write_str("[OK] Device table smoke test complete\r\n");
+
             // Phase 2.5.1 — init, the first program. It starts the others, and
             // the machine halts when it ends (ADR-0003 §6). The boot task has
             // nothing left to do.
@@ -2055,7 +2065,7 @@ const fn cap_handle(slot: u64, generation: u64) -> u64 {
 
 /// The ring-3 program's handle to the echo server's endpoint: the first slot
 /// after init's manifest.
-const USER_ECHO_CAP: u64 = cap_handle(5, 1);
+const USER_ECHO_CAP: u64 = cap_handle(6, 1);
 
 extern "C" {
     /// The ring-3 program's delegation-target pid slot (patched after copy).
@@ -2203,9 +2213,9 @@ global_asm!(
     "dec ecx",
     "jnz 3b",
     // Capability syscalls (ADR-0011). This process is init, holding its
-    // manifest (ADR-0012) in slots 1–4. The checks use the endpoint-creation
-    // root, {root} (WRITE | GRANT), and slot 5 holds the echo server's
-    // endpoint, so derived capabilities start at slot 6.
+    // manifest (ADR-0012) in slots 1–5. The checks use the endpoint-creation
+    // root, {root} (WRITE | GRANT), and slot 6 holds the echo server's
+    // endpoint, so derived capabilities start at slot 7.
     // The delegation target is a child holding only itself, so it receives
     // from slot 2 on; the harness patched its pid into
     // `__user_smoke_target_pid`. R12 holds the use-only child, and R13 the
@@ -2218,7 +2228,7 @@ global_asm!(
     "cmp rax, rdx",
     "mov edi, 15",
     "jne 80f",
-    // 16. derive(root, WRITE) → handle for slot 6, generation 1
+    // 16. derive(root, WRITE) → handle for slot 7, generation 1
     "mov eax, {cap_derive}",
     "mov rdi, {root}",
     "mov esi, {use_}",
@@ -2286,7 +2296,7 @@ global_asm!(
     "cmp rax, {target_slot2}",
     "mov edi, 23",
     "jne 80f",
-    // 24. derive(root, WRITE) → slot 7, generation 1
+    // 24. derive(root, WRITE) → slot 8, generation 1
     "mov eax, {cap_derive}",
     "mov rdi, {root}",
     "mov esi, {use_}",
@@ -2308,7 +2318,7 @@ global_asm!(
     "cmp rax, {ebadf}",
     "mov edi, 26",
     "jne 80f",
-    // 27. derive again: slot 7 is reused at generation 2
+    // 27. derive again: slot 8 is reused at generation 2
     "mov eax, {cap_derive}",
     "mov rdi, {root}",
     "mov esi, {use_}",
@@ -2316,7 +2326,7 @@ global_asm!(
     "cmp rax, {spare_gen2}",
     "mov edi, 27",
     "jne 80f",
-    // 28. derive(root, WRITE | GRANT) → slot 8, generation 1. R13 holds
+    // 28. derive(root, WRITE | GRANT) → slot 9, generation 1. R13 holds
     //     this delegable child.
     "mov eax, {cap_derive}",
     "mov rdi, {root}",
@@ -3024,10 +3034,10 @@ global_asm!(
     root_info = const ferrous_syscall::pack_cap_info(8, 0b1010),
     endpoint_info = const ferrous_syscall::pack_cap_info(3, 0b1_1011),
     echo = const USER_ECHO_CAP,
-    child = const cap_handle(6, 1),
-    spare_gen1 = const cap_handle(7, 1),
-    spare_gen2 = const cap_handle(7, 2),
-    delegable = const cap_handle(8, 1),
+    child = const cap_handle(7, 1),
+    spare_gen1 = const cap_handle(8, 1),
+    spare_gen2 = const cap_handle(8, 2),
+    delegable = const cap_handle(9, 1),
     target_slot2 = const cap_handle(2, 1),
     target_slot3 = const cap_handle(3, 1),
     read = const 0b0001u32,

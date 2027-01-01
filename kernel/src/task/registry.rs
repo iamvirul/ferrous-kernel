@@ -27,7 +27,9 @@ use alloc::sync::Arc;
 use core::alloc::Layout;
 use core::sync::atomic::{AtomicU64, Ordering};
 
-use ferrous_syscall::{INIT_ENDPOINTS_HANDLE, INIT_FRAMES_HANDLE, INIT_LOG_HANDLE, SELF_HANDLE};
+use ferrous_syscall::{
+    INIT_DEVICES_HANDLE, INIT_ENDPOINTS_HANDLE, INIT_FRAMES_HANDLE, INIT_LOG_HANDLE, SELF_HANDLE,
+};
 
 use super::{Process, ProcessCreateError, ProcessId, ProcessState};
 use crate::arch::x86_64::cpu::disable_interrupts;
@@ -42,8 +44,12 @@ pub const MAX_PROCESSES: usize = 64;
 pub const INIT_PID: ProcessId = ProcessId::new(1);
 
 /// The well-known handle of each [`INIT_MANIFEST`] entry.
-const INIT_HANDLES: [u64; INIT_MANIFEST.len()] =
-    [INIT_FRAMES_HANDLE, INIT_ENDPOINTS_HANDLE, INIT_LOG_HANDLE];
+const INIT_HANDLES: [u64; INIT_MANIFEST.len()] = [
+    INIT_FRAMES_HANDLE,
+    INIT_ENDPOINTS_HANDLE,
+    INIT_LOG_HANDLE,
+    INIT_DEVICES_HANDLE,
+];
 
 /// The registered processes, and whether init was ever one of them.
 pub(super) struct Registry {

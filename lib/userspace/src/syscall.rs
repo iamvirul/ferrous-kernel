@@ -4,7 +4,7 @@
 //! memory that is passed to it as `&mut`. Errors are the kernel's
 //! [`SyscallError`].
 
-use ferrous_cap::Rights;
+use ferrous_cap::{DeviceKind, Rights};
 use ferrous_ipc::{Message, MESSAGE_SIZE};
 use ferrous_syscall::{
     decode_result, unpack_cap_info, ExitStatus, SyscallError, SyscallNumber, IPC_ACCEPT_BUFFER,
@@ -121,6 +121,13 @@ pub fn cap_derive_part(handle: Handle, rights: Rights, skip: u64, count: u64) ->
 /// capability that it has attached covers the same port.
 pub fn io_attach(handle: Handle) -> Result<u64> {
     call(SyscallNumber::IoAttach, [handle.0, 0, 0, 0, 0])
+}
+
+/// A capability to the registers of a device. Needs the authority to open
+/// devices, which init starts with. [`SyscallError::NoDevice`] if the machine has
+/// none of this kind.
+pub fn device_open(devices: Handle, kind: DeviceKind) -> Result<Handle> {
+    call(SyscallNumber::DeviceOpen, [devices.0, kind as u64, 0, 0, 0]).map(Handle)
 }
 
 /// Take a capability, and every copy made of it, away from everyone. Returns

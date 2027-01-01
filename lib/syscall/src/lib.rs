@@ -116,6 +116,9 @@ pub enum SyscallNumber {
     /// `sys_io_attach(handle) -> first port or address`: let this process use
     /// its I/O ports or device memory (ADR-0016 §3).
     IoAttach = 22,
+    /// `sys_device_open(devices, kind) -> handle`: a capability to the
+    /// registers of a device (ADR-0017 §3).
+    DeviceOpen = 23,
 }
 
 /// Flag for `sys_ipc_receive` and `sys_ipc_call`: take a buffer that comes
@@ -159,6 +162,7 @@ impl TryFrom<u64> for SyscallNumber {
             20 => Ok(Self::ProcessWait),
             21 => Ok(Self::CapDerivePart),
             22 => Ok(Self::IoAttach),
+            23 => Ok(Self::DeviceOpen),
             _ => Err(SyscallError::NoSys),
         }
     }
@@ -184,6 +188,8 @@ pub enum SyscallError {
     Access = 13,
     /// `EFAULT`: a pointer argument does not name readable user memory.
     Fault = 14,
+    /// `ENODEV`: the machine has no such device, or the kernel does not know.
+    NoDevice = 19,
     /// `EINVAL`: an argument is out of range or malformed.
     Invalid = 22,
     /// `ENFILE`: a system-wide table is full (capability nodes, endpoints).
@@ -198,13 +204,14 @@ pub enum SyscallError {
 
 impl SyscallError {
     /// Every error, for decoding.
-    pub const ALL: [SyscallError; 11] = [
+    pub const ALL: [SyscallError; 12] = [
         SyscallError::NoProcess,
         SyscallError::NotExecutable,
         SyscallError::BadHandle,
         SyscallError::NoMemory,
         SyscallError::Access,
         SyscallError::Fault,
+        SyscallError::NoDevice,
         SyscallError::Invalid,
         SyscallError::SystemCapsFull,
         SyscallError::TooManyCaps,
@@ -352,6 +359,8 @@ pub const INIT_FRAMES_HANDLE: u64 = first_handle(2);
 pub const INIT_ENDPOINTS_HANDLE: u64 = first_handle(3);
 /// Init only: authority to write to the kernel log.
 pub const INIT_LOG_HANDLE: u64 = first_handle(4);
+/// Init only: authority to open devices.
+pub const INIT_DEVICES_HANDLE: u64 = first_handle(5);
 
 // ---------------------------------------------------------------------------
 // Log text (ADR-0012 §6)
@@ -563,6 +572,7 @@ mod tests {
             Ok(SyscallNumber::CapDerivePart)
         );
         assert_eq!(SyscallNumber::try_from(22), Ok(SyscallNumber::IoAttach));
+        assert_eq!(SyscallNumber::try_from(23), Ok(SyscallNumber::DeviceOpen));
     }
 
     #[test]
@@ -590,6 +600,7 @@ mod tests {
             SyscallNumber::ProcessWait,
             SyscallNumber::CapDerivePart,
             SyscallNumber::IoAttach,
+            SyscallNumber::DeviceOpen,
         ] {
             assert_eq!(SyscallNumber::try_from(nr.as_u64()), Ok(nr));
         }
@@ -602,7 +613,7 @@ mod tests {
 
     #[test]
     fn unknown_numbers_return_enosys() {
-        for raw in [23, 0xFFFF, u64::MAX] {
+        for raw in [24, 0xFFFF, u64::MAX] {
             assert_eq!(SyscallNumber::try_from(raw), Err(SyscallError::NoSys));
         }
     }
@@ -687,6 +698,7 @@ mod tests {
                 | SyscallError::Access
                 | SyscallError::Fault
                 | SyscallError::Invalid
+                | SyscallError::NoDevice
                 | SyscallError::SystemCapsFull
                 | SyscallError::TooManyCaps
                 | SyscallError::EndpointClosed
@@ -733,15 +745,16 @@ mod tests {
     // --- Well-known handles ---
 
     #[test]
-    fn well_known_handles_are_slots_1_to_4_at_generation_1() {
+    fn well_known_handles_are_slots_1_to_5_at_generation_1() {
         assert_eq!(
             [
                 SELF_HANDLE,
                 INIT_FRAMES_HANDLE,
                 INIT_ENDPOINTS_HANDLE,
-                INIT_LOG_HANDLE
+                INIT_LOG_HANDLE,
+                INIT_DEVICES_HANDLE
             ],
-            [0x1_0001, 0x1_0002, 0x1_0003, 0x1_0004]
+            [0x1_0001, 0x1_0002, 0x1_0003, 0x1_0004, 0x1_0005]
         );
     }
 

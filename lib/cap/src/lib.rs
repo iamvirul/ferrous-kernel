@@ -14,6 +14,7 @@
 //! | [`ObjectRef`] / [`ObjectId`] / [`ObjectType`] | What a capability names |
 //! | [`ObjectTable`] | Generation-checked storage for one kind of object (ADR-0006) |
 //! | [`PortRange`] / [`DeviceRange`] | Hardware a driver can be given (ADR-0016) |
+//! | [`DeviceTable`] / [`DeviceKind`] | All hardware that there are capabilities to (ADR-0017) |
 //! | [`PortSet`] / [`PortBitmap`] | The ports of a process, and the form in which the CPU checks them |
 //! | [`Rights`] | Fixed rights bits with per-type validity masks |
 //! | [`CapHandle`] | User-space name for a slot: index + slot generation |
@@ -36,6 +37,7 @@ extern crate std;
 
 mod capability;
 mod derivation;
+mod devices;
 mod handle;
 mod hardware;
 mod manifest;
@@ -46,6 +48,7 @@ mod table;
 
 pub use capability::Capability;
 pub use derivation::{DerivationTree, NodeId};
+pub use devices::{DeviceError, DeviceKind, DeviceTable, Registers};
 pub use handle::CapHandle;
 pub use hardware::{
     device_address, is_device_window, DeviceRange, PortBitmap, PortRange, PortSet, PortSetFull,

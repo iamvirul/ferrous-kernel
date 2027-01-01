@@ -129,6 +129,32 @@ impl Capability {
         }
     }
 
+    /// The capability to `device` that a holder of this one, the authority to
+    /// open devices, gets (ADR-0017 §3).
+    ///
+    /// It can be used for everything, and passed on if this one can be.
+    ///
+    /// # Errors
+    ///
+    /// - [`CapError::WrongType`] if this is not [`ObjectRef::Devices`], or
+    ///   `device` is not hardware.
+    /// - [`CapError::InsufficientRights`] without [`Rights::WRITE`].
+    pub const fn opened_device(&self, device: ObjectRef) -> Result<Self, CapError> {
+        if let Err(error) = self.require(ObjectType::Devices, Rights::WRITE) {
+            return Err(error);
+        }
+        if !device.is_hardware() {
+            return Err(CapError::WrongType);
+        }
+        let everything = Rights::READ.union(Rights::WRITE);
+        let rights = if self.rights.contains(Rights::GRANT) {
+            everything.union(Rights::GRANT)
+        } else {
+            everything
+        };
+        Self::new(device, rights)
+    }
+
     /// The object this capability names.
     pub const fn object(&self) -> ObjectRef {
         self.object
@@ -246,6 +272,30 @@ mod tests {
             let cap = Capability::new(object, Rights::NONE).unwrap();
             let part = cap.partial_child(Rights::NONE, 0, 1);
             assert_eq!(part, Err(CapError::WrongType), "{object:?}");
+        }
+    }
+
+    #[test]
+    fn opening_a_device_needs_the_authority_and_passes_grant_on() {
+        let port = ObjectRef::IoPortRange(PortRange::new(0x60, 1).unwrap());
+        let open = |object, rights| Capability::new(object, rights).unwrap().opened_device(port);
+        let devices = ObjectRef::Devices;
+
+        let opened = open(devices, Rights::WRITE | Rights::GRANT).unwrap();
+        assert_eq!(
+            (opened.object(), opened.rights()),
+            (port, IO | Rights::GRANT)
+        );
+        let opened = open(devices, Rights::WRITE).unwrap();
+        assert_eq!((opened.object(), opened.rights()), (port, IO));
+        let refused = open(devices, Rights::GRANT);
+        assert_eq!(refused, Err(CapError::InsufficientRights));
+        let refused = open(ObjectRef::FrameAllocator, Rights::WRITE);
+        assert_eq!(refused, Err(CapError::WrongType));
+
+        let all = Capability::new(devices, Rights::WRITE).unwrap();
+        for object in [EP, ObjectRef::DebugLog, devices] {
+            assert_eq!(all.opened_device(object), Err(CapError::WrongType));
         }
     }
 

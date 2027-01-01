@@ -33,7 +33,7 @@ pub mod port;
 pub mod syscall;
 
 pub use console::{log_line, set_panic_log};
-pub use ferrous_cap::Rights;
+pub use ferrous_cap::{DeviceKind, Rights};
 pub use ferrous_ipc::{BufferMode, BufferRef, Message, MAX_MESSAGE_CAPS, MAX_MESSAGE_WORDS};
 pub use ferrous_syscall::{ExitStatus, SyscallError};
 pub use syscall::{Accept, Handle};

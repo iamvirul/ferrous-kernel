@@ -93,8 +93,24 @@ fn new_capability(object: ObjectRef, rights: Rights) -> Result<Capability, CapEr
 ///
 /// - [`CapError::InvalidRights`] if `rights` has bits that mean nothing for
 ///   the object type (a kernel bug; debug builds panic).
+/// - [`CapError::WrongType`] for hardware, which comes from the device table
+///   only ([`CapabilitySpace::open_device`], ADR-0017 §3).
 /// - [`CapError::TreeFull`] or [`CapError::TableFull`].
 pub fn mint_into(
+    space: &CapabilitySpace,
+    object: ObjectRef,
+    rights: Rights,
+) -> Result<CapHandle, CapError> {
+    if object.is_hardware() {
+        space.deny("mint", CapHandle::NULL, CapError::WrongType);
+        return Err(CapError::WrongType);
+    }
+    mint_anything_into(space, object, rights)
+}
+
+/// [`mint_into`] without the rule about hardware. Apart from there, **only for
+/// self-tests**, which need hardware that no machine has.
+pub(crate) fn mint_anything_into(
     space: &CapabilitySpace,
     object: ObjectRef,
     rights: Rights,
@@ -380,6 +396,27 @@ impl CapabilitySpace {
         count: u64,
     ) -> Result<CapHandle, CapError> {
         self.derive_as(handle, |cap| cap.partial_child(rights, skip, count))
+    }
+
+    /// Check that `handle` names the authority to open devices, and allows it.
+    ///
+    /// # Errors
+    ///
+    /// As [`check`](Self::check).
+    pub fn check_devices_authority(&self, handle: CapHandle) -> Result<(), CapError> {
+        self.check(handle, ObjectType::Devices, Rights::WRITE)
+            .map(drop)
+    }
+
+    /// Derive from the authority to open devices a capability to `device`,
+    /// which the caller has taken from the device table (ADR-0017 §3).
+    ///
+    /// # Errors
+    ///
+    /// As [`derive`](Self::derive), plus those of
+    /// [`Capability::opened_device`].
+    pub fn open_device(&self, handle: CapHandle, device: ObjectRef) -> Result<CapHandle, CapError> {
+        self.derive_as(handle, |cap| cap.opened_device(device))
     }
 
     fn derive_as(
