@@ -106,6 +106,7 @@ pub enum ObjectType { Null = 0, Process = 1, Task = 2, Endpoint = 3,
   never destroyed, and revoking access to them is a derivation-tree operation (2.3.2).
   [ADR-0016](ADR-0016-driver-hardware-access.md) defines how they are used, stores the last port
   instead of `count`, and adds `DeviceMemory` (type 10).
+  [ADR-0017](ADR-0017-device-table.md) adds `Devices` (type 11), the authority they come from.
 - The enum is **exhaustive** (no `#[non_exhaustive]`). Adding a kind therefore forces a
   compile-time review of every `match`, including the authorization checks.
 

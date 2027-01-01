@@ -243,12 +243,13 @@ Every milestone must advance these core goals:
 | ADR | Title | Status |
 |-----|-------|--------|
 | ADR-0016 | [Hardware Access for Drivers](adr/ADR-0016-driver-hardware-access.md) | Accepted |
+| ADR-0017 | [The Device Table, and Who Gets Hardware First](adr/ADR-0017-device-table.md) | Proposed |
 
 ### Milestones
 
 #### 3.1 - User-Space Driver Framework
 - [x] Driver capability model (#107, ADR-0016)
-- [ ] MMIO/PIO access control via capabilities (#108: enforced since #107; left are the table of devices and init's first capabilities)
+- [x] MMIO/PIO access control via capabilities (#108, ADR-0016 and ADR-0017)
 - [ ] Interrupt routing to user-space
 - [ ] DMA buffer management (safe)
 

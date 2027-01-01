@@ -131,6 +131,7 @@ order boot creates processes in. Other pids start at 2.
 | 2 | `INIT_FRAMES_HANDLE` | `FrameAllocator` | `WRITE \| GRANT` | source of all user memory |
 | 3 | `INIT_ENDPOINTS_HANDLE` | `EndpointFactory` | `WRITE \| GRANT` | source of all endpoints |
 | 4 | `INIT_LOG_HANDLE` | `DebugLog` | `WRITE \| GRANT` | console output for init and its services |
+| 5 | `INIT_DEVICES_HANDLE` | `Devices` | `WRITE \| GRANT` | source of all hardware ([ADR-0017](ADR-0017-device-table.md)) |
 
 - **One table in code.** `ferrous_cap::INIT_MANIFEST` is a `const` array, and
   `create_init` loops over it. There is no other place where the kernel grants an

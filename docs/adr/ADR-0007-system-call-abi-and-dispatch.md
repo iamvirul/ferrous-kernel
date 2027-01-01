@@ -63,6 +63,7 @@ every user-memory access goes through `UserPtr<T>` plus a page-table walk that r
 | 18 | `sys_cap_derive_endpoint` | see [ADR-0015](ADR-0015-ipc-capabilities.md) | see ADR-0015 |
 | 19–20 | `sys_process_spawn` / `sys_process_wait` | see [ADR-0003](ADR-0003-process-model.md) | see ADR-0003 |
 | 21–22 | `sys_cap_derive_part` / `sys_io_attach` | see [ADR-0016](ADR-0016-driver-hardware-access.md) | see ADR-0016 |
+| 23 | `sys_device_open` | see [ADR-0017](ADR-0017-device-table.md) | see ADR-0017 |
 
 `sys_log`'s `handle` was added by [ADR-0012](ADR-0012-initial-capability-space.md) §6: it must
 name a debug-log capability, and control characters in the text are printed escaped.
