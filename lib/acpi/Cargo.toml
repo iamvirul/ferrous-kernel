@@ -1,0 +1,19 @@
+[package]
+name = "ferrous-acpi"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Reads the ACPI tables that Ferrous needs (ADR-0017), host-testable"
+
+[lib]
+name = "ferrous_acpi"
+
+[dependencies]
+# Pure no_std parsing: no dependencies by design.
+
+[lints.rust]
+# Untrusted input: no unsafe code, ever.
+unsafe_code = "forbid"
+warnings = "warn"

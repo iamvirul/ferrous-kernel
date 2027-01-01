@@ -19,6 +19,7 @@ members = [
     "lib/cap",
     "lib/ipc",
     "lib/elf",
+    "lib/acpi",
     "lib/userspace",
 ]
 # Built for another target, by the kernel's build script (ADR-0003 §7).

@@ -510,19 +510,8 @@ impl MemoryMap {
         let ram_end = self
             .regions()
             .iter()
-            .filter(|d| {
-                !matches!(
-                    MemoryRegionKind::from(d.ty),
-                    MemoryRegionKind::Mmio
-                        | MemoryRegionKind::PersistentMemory
-                        | MemoryRegionKind::Unusable
-                        | MemoryRegionKind::Reserved
-                )
-            })
-            .map(|d| {
-                d.phys_start
-                    .saturating_add(d.page_count.saturating_mul(PAGE_SIZE))
-            })
+            .filter(|d| is_known_memory(d))
+            .map(region_end)
             .max()
             .unwrap_or(0);
         ram_end
@@ -531,12 +520,69 @@ impl MemoryMap {
             .max(IDENTITY_MAP_MIN)
     }
 
+    /// `true` if every byte from `start` up to `end` is memory that the
+    /// firmware describes and the kernel maps, whoever uses it. Device memory
+    /// and what the firmware only calls "reserved" are not.
+    pub fn is_all_memory(&self, start: u64, end: u64) -> bool {
+        if start >= end || end > self.identity_map_end() {
+            return false;
+        }
+        // Regions do not overlap and need not be sorted: go from one to the
+        // next, at most as often as there are any.
+        let mut covered = start;
+        for _ in 0..self.count {
+            let next = self
+                .regions()
+                .iter()
+                .find(|d| is_known_memory(d) && d.phys_start <= covered && covered < region_end(d));
+            match next {
+                Some(region) => covered = region_end(region),
+                None => return false,
+            }
+            if covered >= end {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `true` if any byte from `start` up to `end` is memory. Everything that
+    /// the firmware lists counts, except for device memory and what it only
+    /// calls "reserved", as it does with some devices.
+    pub fn has_any_memory(&self, start: u64, end: u64) -> bool {
+        self.regions().iter().any(|d| {
+            !matches!(
+                MemoryRegionKind::from(d.ty),
+                MemoryRegionKind::Mmio | MemoryRegionKind::Reserved
+            ) && d.phys_start < end
+                && start < region_end(d)
+        })
+    }
+
     /// Iterates over all regions matching the given UEFI memory type constant.
     ///
     /// Use the [`memory_type`] module constants as the `ty` argument.
     pub fn regions_of_type(&self, ty: u32) -> impl Iterator<Item = &KernelMemoryDescriptor> {
         self.regions().iter().filter(move |d| d.ty == ty)
     }
+}
+
+/// RAM in working order, whoever uses it.
+fn is_known_memory(region: &KernelMemoryDescriptor) -> bool {
+    !matches!(
+        MemoryRegionKind::from(region.ty),
+        MemoryRegionKind::Mmio
+            | MemoryRegionKind::PersistentMemory
+            | MemoryRegionKind::Unusable
+            | MemoryRegionKind::Reserved
+    )
+}
+
+/// First address after `region`.
+fn region_end(region: &KernelMemoryDescriptor) -> u64 {
+    region
+        .phys_start
+        .saturating_add(region.page_count.saturating_mul(PAGE_SIZE))
 }
 
 // ---------------------------------------------------------------------------
@@ -1613,6 +1659,41 @@ mod tests {
                 (ty, GIB, GIB + PAGE_SIZE),
             ]);
             assert_eq!(end, 2 * GIB, "type {ty}");
+        }
+    }
+
+    #[test]
+    fn memory_and_devices_are_told_apart() {
+        let map = MemoryMap::parse(&make_map(&[
+            make_desc(memory_type::ACPI_RECLAIM, 0x3000, 1),
+            make_desc(memory_type::CONVENTIONAL, 0x1000, 2), // not sorted
+            make_desc(memory_type::RESERVED, 0x4000, 1),
+            make_desc(memory_type::RUNTIME_SERVICES_DATA, 0x6000, 1),
+            make_desc(memory_type::UNUSABLE, 0x8000, 1),
+            make_desc(memory_type::MMIO, 0x9000, 1),
+            make_desc(memory_type::PERSISTENT_MEMORY, 0xA000, 1),
+        ]))
+        .unwrap();
+        for (start, end, all, any) in [
+            (0x1000, 0x4000, true, true), // across two regions
+            (0x1FFF, 0x3001, true, true),
+            (0x3FFF, 0x4000, true, true),
+            (0x3FFF, 0x4001, false, true), // into a reserved one
+            (0x4000, 0x5000, false, false),
+            (0x5000, 0x6000, false, false), // nothing there
+            (0x5FFF, 0x6001, false, true),
+            (0x0FFF, 0x1001, false, true),
+            (0x8000, 0x9000, false, true), // broken memory is no device
+            (0x9000, 0xA000, false, false),
+            (0xA000, 0xB000, false, true),
+            (0x0000, 0xF000, false, true), // all around
+            (0xB000, 0xB001, false, false),
+        ] {
+            assert_eq!(map.is_all_memory(start, end), all, "{start:#x} {end:#x}");
+            assert_eq!(map.has_any_memory(start, end), any, "{start:#x} {end:#x}");
+        }
+        for (start, end) in [(0x2000, 0x2000), (0x2000, 0x1000), (0x1000, u64::MAX)] {
+            assert!(!map.is_all_memory(start, end));
         }
     }
 
