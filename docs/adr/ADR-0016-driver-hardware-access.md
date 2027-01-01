@@ -147,7 +147,7 @@ is **which hardware exists**: the table of device regions from ACPI and the firm
 first capabilities from it, for init.
 
 **Until then, no program can get any hardware.** Init's manifest is unchanged, and only the boot
-self-test mints these capabilities.
+self-test mints these capabilities. *([ADR-0017](ADR-0017-device-table.md) has added this since.)*
 
 ---
 
@@ -233,12 +233,13 @@ would need another way to the program. Receiving a message could fail for lack o
   anywhere. Without an IOMMU, a capability to its registers is as good as the kernel's own. Mitigation:
   none here. #110 (DMA) has to address it, and whoever gives out such a device must know it.
 - **Some ports control the machine itself:** the interrupt controller, the timer, PCI configuration,
-  reset. Mitigation: nothing mints them, and #108 must leave them out.
+  reset. Mitigation: nothing mints them, and the device table refuses them
+  ([ADR-0017](ADR-0017-device-table.md)).
 - **The kernel maps RAM in whole GiB** (since v0.2.0), so its own map can also cover device memory, as
   cacheable. The CPU's memory type registers keep it uncached, as the firmware set them up. The kernel
   does not access it that way.
 - **Uncached** relies on the page attribute table being as it is after a reset. Firmware that changes it
-  would change what the bits mean. #108 should set it.
+  would change what the bits mean. Mitigation: the kernel sets it at boot (ADR-0017 §5).
 
 ---
 

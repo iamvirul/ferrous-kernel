@@ -98,6 +98,7 @@ ADRs have the following statuses:
 | ADR-0014 | [Message Buffers](ADR-0014-message-buffers.md) | Accepted | 2026-12-23 |
 | ADR-0015 | [Capabilities in Messages and Endpoint Badges](ADR-0015-ipc-capabilities.md) | Accepted | 2026-12-25 |
 | ADR-0016 | [Hardware Access for Drivers](ADR-0016-driver-hardware-access.md) | Accepted | 2027-01-01 |
+| ADR-0017 | [The Device Table, and Who Gets Hardware First](ADR-0017-device-table.md) | Proposed | 2027-01-01 |
 
 ---
 

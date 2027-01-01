@@ -23,8 +23,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   on keep working
 - An access that no live attachment allows ends the program, and nothing else
 - `ferrous_userspace::port`, for drivers
-- No program is given any hardware yet: that is #108
 - Boot self-test 33.1–33.7, in which an ordinary program is the driver
+
+#### Phase 3.1.2 - The Device Table (ADR-0017)
+- At boot, the kernel lists the devices that programs can be given: the serial port, the
+  keyboard controller if ACPI says there is one, and the screen's memory from UEFI. It
+  refuses memory, and registers that control the whole machine
+- `lib/acpi` reads ACPI's static tables. Lengths, checksums and addresses are checked before
+  they are used, and only memory is read
+- Init starts with a fifth capability, the authority to open devices. `sys_device_open` (23)
+  gives a capability to a device's registers; revoking the authority takes back everything
+  opened with it. New error `ENODEV` (19)
+- Capabilities to hardware come from this table only: `mint_into` refuses them
+- The page attribute table is set at boot, so that "uncached" does not depend on the firmware
+- Boot self-test 34.1–34.5: from init to a driver and back, and a pixel on the real screen
 
 ---
 
