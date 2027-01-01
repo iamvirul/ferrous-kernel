@@ -3,7 +3,7 @@
 use super::gdt::{KERNEL_CODE_SELECTOR, USER_CODE_32_SELECTOR};
 use core::arch::global_asm;
 
-const IA32_EFER: u32 = 0xC000_0080;
+pub(super) const IA32_EFER: u32 = 0xC000_0080;
 const IA32_STAR: u32 = 0xC000_0081;
 const IA32_LSTAR: u32 = 0xC000_0082;
 const IA32_FMASK: u32 = 0xC000_0084;
@@ -17,15 +17,6 @@ const SYSCALL_CLEARED_FLAGS: u64 = 1 << 8 | 1 << 9 | 1 << 10 | 0b11 << 12 | 1 <<
 
 /// EFER.SCE — System Call Extensions. While clear, `SYSCALL`/`SYSRET` raise #UD.
 const EFER_SCE: u64 = 1 << 0;
-/// EFER.NXE — while clear, the no-execute bit in a page table entry is a fault.
-const EFER_NXE: u64 = 1 << 11;
-
-/// `true` if the CPU knows no-execute pages. Every x86-64 CPU since 2005 does,
-/// unless the firmware turned it off.
-fn has_no_execute() -> bool {
-    const FEATURES: u32 = 0x8000_0001;
-    core::arch::x86_64::__cpuid(FEATURES).edx & 1 << 20 != 0
-}
 
 /// Initialize the MSRs required for the `SYSCALL` and `SYSRET` instructions.
 ///
@@ -34,10 +25,8 @@ fn has_no_execute() -> bool {
 pub unsafe fn init() {
     // 0. Enable SYSCALL/SYSRET. UEFI firmware leaves EFER.SCE clear; without
     //    it the first `syscall` from ring 3 faults with #UD. Read-modify-write
-    //    preserves LME/LMA, which must not change while paging is on.
-    //    Allow no-execute pages too, which device memory needs (ADR-0016 §3).
-    assert!(has_no_execute(), "the CPU has no no-execute pages");
-    wrmsr(IA32_EFER, rdmsr(IA32_EFER) | EFER_SCE | EFER_NXE);
+    //    preserves LME/LMA, which must not change while paging is on, and NXE.
+    wrmsr(IA32_EFER, rdmsr(IA32_EFER) | EFER_SCE);
 
     // 1. Configure STAR (Segment Selector Register)
     // Bits [47:32]: Kernel CS (used for SYSCALL). Kernel SS is implicitly CS + 8.
@@ -62,7 +51,7 @@ pub unsafe fn init() {
 /// Must be called at CPL=0 with `msr` naming an MSR the CPU implements,
 /// otherwise `rdmsr` raises #GP.
 #[inline]
-unsafe fn rdmsr(msr: u32) -> u64 {
+pub(super) unsafe fn rdmsr(msr: u32) -> u64 {
     let low: u32;
     let high: u32;
     core::arch::asm!(

@@ -1250,6 +1250,10 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
 
     serial_write_str("[OK] CR3 loaded — kernel page tables active\r\n");
 
+    // SAFETY: CPL 0, interrupts disabled, and the page tables that were just
+    // loaded select memory type 0 everywhere.
+    unsafe { ferrous_kernel::arch::x86_64::cpu::init_memory_types() };
+
     // Read CR3 back and verify the CPU accepted our value.
     //
     // Reading CR3 returns the base address plus the PWT/PCD flag bits.  Since

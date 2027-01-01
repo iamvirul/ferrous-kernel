@@ -107,6 +107,56 @@ unsafe fn wrmsr(msr: u32, value: u64) {
     );
 }
 
+/// EFER.NXE: while clear, the no-execute bit in a page table entry is a fault.
+const EFER_NXE: u64 = 1 << 11;
+const IA32_PAT: u32 = 0x277;
+/// What the page attribute table holds after a reset. Entry 0, which page
+/// tables select by default, is write-back; entry 3, which the kernel selects
+/// for device memory, is uncacheable.
+const PAT_AFTER_RESET: u64 = 0x0007_0406_0007_0406;
+
+/// Make the bits in page table entries mean what the kernel takes them to mean:
+/// allow no-execute pages, and set the page attribute table (ADR-0017 §5).
+/// Firmware usually leaves both that way, but does not have to.
+///
+/// # Panics
+///
+/// If the CPU has no no-execute pages. Every x86-64 CPU since 2005 has them,
+/// unless the firmware turned them off.
+///
+/// # Safety
+///
+/// CPL 0, interrupts disabled, and the kernel's page tables active, in which no
+/// entry selects a memory type other than number 0.
+pub unsafe fn init_memory_types() {
+    use super::syscall::{rdmsr, IA32_EFER};
+    const FEATURES: u32 = 0x8000_0001;
+    let features = core::arch::x86_64::__cpuid(FEATURES).edx;
+    assert!(features & 1 << 20 != 0, "the CPU has no no-execute pages");
+    wrmsr(IA32_EFER, rdmsr(IA32_EFER) | EFER_NXE);
+
+    if rdmsr(IA32_PAT) != PAT_AFTER_RESET {
+        // Nothing may stay cached under another type: neither lines nor
+        // translations.
+        core::arch::asm!("wbinvd", options(nostack, preserves_flags));
+        wrmsr(IA32_PAT, PAT_AFTER_RESET);
+        core::arch::asm!("wbinvd", options(nostack, preserves_flags));
+        core::arch::asm!(
+            "mov {0}, cr3",
+            "mov cr3, {0}",
+            out(reg) _,
+            options(nostack, preserves_flags),
+        );
+    }
+}
+
+/// `true` if [`init_memory_types`] has had its effect, for self-tests.
+pub fn memory_types_are_set() -> bool {
+    use super::syscall::{rdmsr, IA32_EFER};
+    // SAFETY: CPL 0; every x86-64 CPU has both registers.
+    unsafe { rdmsr(IA32_PAT) == PAT_AFTER_RESET && rdmsr(IA32_EFER) & EFER_NXE != 0 }
+}
+
 /// Disable interrupts and halt this CPU permanently.
 ///
 /// Used when there is nothing left to run (e.g. `sys_exit` before the
