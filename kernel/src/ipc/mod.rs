@@ -1,4 +1,5 @@
-//! Kernel IPC layer (ADR-0006, ADR-0013, ADR-0014, ADR-0015, ADR-0018).
+//! Kernel IPC layer (ADR-0006, ADR-0013, ADR-0014, ADR-0015, ADR-0018,
+//! ADR-0019).
 //!
 //! The pure types live in `ferrous-ipc`. This module holds the system-wide
 //! endpoint table and message slots, and turns their decisions into
@@ -14,6 +15,12 @@
 //! The functions here check no authority; the syscall layer does that, and
 //! says which capability it checked ([`Via`]). If that one is revoked while
 //! the task is queued, [`end_revoked_waits`] ends its wait (ADR-0015 §6).
+//!
+//! # Not waiting for ever
+//!
+//! A wait can have a [`Timeout`]. The timer interrupt ends those that took too
+//! long, in [`end_late_waits`], like anyone else who ends a wait: the outcome
+//! first, and then the wake-up (ADR-0019 §1).
 //!
 //! # What a message carries
 //!
@@ -40,7 +47,9 @@ mod caps_smoke;
 mod envelope;
 mod exchange_smoke;
 pub mod interrupts;
+mod service_smoke;
 mod smoke;
+mod timeout;
 
 pub use buffer::BufferError;
 pub use buffer_smoke::smoke_test as buffer_smoke_test;
@@ -51,12 +60,16 @@ pub use exchange_smoke::{smoke_test as exchange_smoke_test, start_echo_server, U
 pub use ferrous_ipc::{
     BufferRef, Channel, ChannelSide, Endpoint, EndpointError, EndpointState, Message, MESSAGE_SIZE,
 };
+pub use service_smoke::smoke_test as service_smoke_test;
 pub use smoke::smoke_test;
+pub use timeout::Timeout;
 
 use ferrous_cap::{ObjectTable, ObjectTableFull};
 use ferrous_ipc::{Ended, Exchange, InterruptLines, Outcome, Received};
+use ferrous_sched::SleepQueue;
 
 use crate::arch::x86_64::cpu::{disable_interrupts, InterruptGuard};
+use crate::arch::x86_64::interrupts::ticks;
 use crate::cap::{
     self, mint_into, CapEntry, CapError, CapHandle, CapabilitySpace, NodeId, ObjectId, ObjectRef,
     Rights,
@@ -83,23 +96,33 @@ type KernelEndpoint = Endpoint<TaskSlot, MAX_TASKS>;
 struct IpcState {
     endpoints: ObjectTable<KernelEndpoint, MAX_ENDPOINTS>,
     exchange: Exchange<Envelope, MAX_TASKS>,
-    /// What each task was last queued with, if it was a capability. Stale
-    /// once the task is off the queue.
-    queued_with: [Option<Authority>; MAX_TASKS],
+    /// Where each task was last queued, and with what. Stale once the task is
+    /// off the queue.
+    queued: [Option<Via>; MAX_TASKS],
+    /// Until when each waiting task will wait, if not for ever.
+    deadlines: SleepQueue<MAX_TASKS>,
     interrupts: InterruptLines<interrupts::Binding>,
 }
 
-/// The endpoint a task waits on, and the capability that allows it to.
-#[derive(Clone, Copy)]
-struct Authority {
-    endpoint: ObjectId,
-    node: NodeId,
+impl IpcState {
+    /// End `task`'s wait, because it took too long. Returns `false` if something
+    /// else has ended it.
+    fn time_out(&mut self, task: TaskSlot) -> bool {
+        let queued_at = self.queued[usize::from(task)].map(|via| via.endpoint);
+        let endpoint = queued_at.and_then(|id| self.endpoints.get_mut(id).ok());
+        if endpoint.is_some_and(|endpoint| endpoint.cancel(task)) {
+            self.exchange.end_wait(task, Ended::TimedOut);
+            return true;
+        }
+        self.exchange.stop_awaiting(task)
+    }
 }
 
 static IPC: IrqSpinLock<IpcState> = IrqSpinLock::new(IpcState {
     endpoints: ObjectTable::new(),
     exchange: Exchange::new(),
-    queued_with: [None; MAX_TASKS],
+    queued: [None; MAX_TASKS],
+    deadlines: SleepQueue::new(),
     interrupts: InterruptLines::new(),
 });
 
@@ -127,11 +150,6 @@ impl Via {
     /// The endpoint.
     pub fn endpoint(&self) -> ObjectId {
         self.endpoint
-    }
-
-    fn authority(&self) -> Option<Authority> {
-        let endpoint = self.endpoint;
-        self.node.map(|node| Authority { endpoint, node })
     }
 
     fn is_revoked(&self) -> bool {
@@ -168,6 +186,8 @@ pub enum IpcError {
     TableFull,
     /// A capability could not be used, sent or stored.
     Capability(CapError),
+    /// Nobody came, or answered, in time.
+    TimedOut,
 }
 
 impl From<CapError> for IpcError {
@@ -181,6 +201,7 @@ impl From<Ended> for IpcError {
         match reason {
             Ended::Closed => IpcError::Closed,
             Ended::Revoked => IpcError::Capability(CapError::Revoked),
+            Ended::TimedOut => IpcError::TimedOut,
         }
     }
 }
@@ -218,9 +239,22 @@ impl From<ObjectTableFull> for IpcError {
 /// [`CapError::Revoked`] if the capability used is or becomes revoked, or
 /// [`IpcError::Buffer`] or [`IpcError::Capability`] for what it carries.
 pub fn send(via: impl Into<Via>, message: &Message) -> Result<(), IpcError> {
+    send_within(via, message, Timeout::NEVER)
+}
+
+/// [`send`], but give up after `timeout`.
+///
+/// # Errors
+///
+/// As [`send`], and [`IpcError::TimedOut`] if no receiver took it in time.
+pub fn send_within(
+    via: impl Into<Via>,
+    message: &Message,
+    timeout: Timeout,
+) -> Result<(), IpcError> {
     let via = via.into();
     let envelope = Envelope::seal(message, via.badge)?;
-    match send_and_wait(via, envelope, false)? {
+    match send_and_wait(via, envelope, false, timeout)? {
         Outcome::Sent => Ok(()),
         other => unreachable!("a plain send ended with {other:?}"),
     }
@@ -234,13 +268,18 @@ pub fn send(via: impl Into<Via>, message: &Message) -> Result<(), IpcError> {
 ///
 /// As [`call_with`].
 pub fn call(via: impl Into<Via>, message: &Message) -> Result<Message, IpcError> {
-    call_with(via, message, Accept::NOTHING, || true)
+    call_with(via, message, Accept::NOTHING, Timeout::NEVER, || true)
 }
 
-/// [`call`], accepting what `accept` says from the answer. `ready` says,
-/// once the answer is there, whether the caller can still take it.
+/// [`call`], accepting what `accept` says from the answer, and giving up after
+/// `timeout`. `ready` says, once the answer is there, whether the caller can
+/// still take it.
 ///
 /// # Errors
+///
+/// [`IpcError::TimedOut`] if there is no answer in time. If the call was not
+/// received by then, it never will be, and the caller keeps what it carried.
+/// Otherwise the receiver has it, and may or may not have acted on it.
 ///
 /// As [`send`] until the call is received. After that, [`IpcError::Closed`]
 /// if the receiver receives again or ends without answering, or
@@ -250,11 +289,12 @@ pub fn call_with(
     via: impl Into<Via>,
     message: &Message,
     accept: Accept,
+    timeout: Timeout,
     ready: impl FnOnce() -> bool,
 ) -> Result<Message, IpcError> {
     let via = via.into();
     let envelope = Envelope::seal(message, via.badge)?;
-    match send_and_wait(via, envelope, true)? {
+    match send_and_wait(via, envelope, true, timeout)? {
         Outcome::Message(answer) => answer.open(accept, ready),
         other => unreachable!("a call ended with {other:?}"),
     }
@@ -266,6 +306,7 @@ fn send_and_wait(
     via: Via,
     envelope: Envelope,
     wants_reply: bool,
+    timeout: Timeout,
 ) -> Result<Outcome<Envelope>, IpcError> {
     let task = current_slot();
     let scope = disable_interrupts();
@@ -276,10 +317,10 @@ fn send_and_wait(
         let IpcState {
             endpoints,
             exchange,
-            queued_with,
+            queued,
             ..
         } = &mut *ipc;
-        queued_with[usize::from(task)] = via.authority();
+        queued[usize::from(task)] = Some(via);
         match endpoints.get_mut(via.endpoint) {
             Ok(endpoint) => exchange
                 .send(endpoint, task, envelope, wants_reply)
@@ -301,7 +342,7 @@ fn send_and_wait(
     if !sent.block {
         return Ok(Outcome::Sent);
     }
-    match wait(task, scope) {
+    match wait(task, scope, timeout) {
         Outcome::Unsent(envelope, reason) => {
             envelope.give_back();
             Err(reason.into())
@@ -319,15 +360,17 @@ fn send_and_wait(
 ///
 /// As [`receive_with`].
 pub fn receive(via: impl Into<Via>) -> Result<Message, IpcError> {
-    receive_with(via, Accept::NOTHING, || true)
+    receive_with(via, Accept::NOTHING, Timeout::NEVER, || true)
 }
 
-/// [`receive`], accepting what `accept` says from the message. `ready` says,
-/// once a message is there, whether the caller can still take it. If the
+/// [`receive`], accepting what `accept` says from the message, and giving up
+/// after `timeout`. `ready` says, once a message is there, whether the caller
+/// can still take it. If the
 /// running task still owes a reply, that caller gets [`IpcError::Closed`].
 ///
 /// # Errors
 ///
+/// [`IpcError::TimedOut`] if no message came in time.
 /// [`IpcError::Closed`] if the endpoint is or becomes closed, and
 /// [`CapError::Revoked`] if the capability used is or becomes revoked. If it
 /// already was, a reply that is owed stays owed. [`IpcError::Buffer`] or
@@ -336,6 +379,7 @@ pub fn receive(via: impl Into<Via>) -> Result<Message, IpcError> {
 pub fn receive_with(
     via: impl Into<Via>,
     accept: Accept,
+    timeout: Timeout,
     ready: impl FnOnce() -> bool,
 ) -> Result<Message, IpcError> {
     let via = via.into();
@@ -349,10 +393,11 @@ pub fn receive_with(
         let IpcState {
             endpoints,
             exchange,
-            queued_with,
+            queued,
             interrupts,
+            ..
         } = &mut *ipc;
-        queued_with[usize::from(task)] = via.authority();
+        queued[usize::from(task)] = Some(via);
         let endpoint = endpoints
             .get_mut(via.endpoint)
             .map_err(|_| IpcError::Closed)?;
@@ -376,7 +421,7 @@ pub fn receive_with(
             drop(scope);
             envelope
         }
-        None => match wait(task, scope) {
+        None => match wait(task, scope, timeout) {
             Outcome::Message(envelope) => envelope,
             Outcome::Ended(reason) => return Err(reason.into()),
             other => unreachable!("a receive ended with {other:?}"),
@@ -418,19 +463,16 @@ pub fn reply(message: &Message) -> Result<(), IpcError> {
 pub fn end_revoked_waits() {
     let _scope = disable_interrupts();
     // Copied, because the derivation tree is not locked under the IPC lock.
-    let queued_with = IPC.lock().queued_with;
-    for (task, authority) in queued_with.iter().enumerate() {
-        let Some(Authority { endpoint, node }) = *authority else {
+    let queued = IPC.lock().queued;
+    for (task, via) in queued.iter().enumerate() {
+        let Some(via) = via.filter(Via::is_revoked) else {
             continue;
         };
-        if cap::is_live(node) {
-            continue;
-        }
         let task = task as TaskSlot; // < MAX_TASKS, asserted to fit above
         let was_queued = {
             let mut ipc = IPC.lock();
-            ipc.queued_with[usize::from(task)] = None;
-            let endpoint = ipc.endpoints.get_mut(endpoint);
+            ipc.queued[usize::from(task)] = None;
+            let endpoint = ipc.endpoints.get_mut(via.endpoint);
             let was_queued = endpoint.is_ok_and(|e| e.cancel(task));
             if was_queued {
                 ipc.exchange.end_wait(task, Ended::Revoked);
@@ -454,10 +496,45 @@ pub fn release_current() {
     }
 }
 
+/// End every wait that has taken longer than its [`Timeout`]. For the timer
+/// interrupt, after it has counted the tick: looks at nothing if no wait is due,
+/// and otherwise at each task once.
+pub fn end_late_waits() {
+    let mut late = [false; MAX_TASKS];
+    {
+        let mut ipc = IPC.lock();
+        let is_waiting = |_| true; // whoever has a deadline has blocked already
+        let due = |task: usize| late[task] = true;
+        if ipc.deadlines.wake_due(ticks(), is_waiting, due) == 0 {
+            return;
+        }
+        for (task, late) in late.iter_mut().enumerate() {
+            // Another end may have come first, before the task has run again.
+            *late = *late && ipc.time_out(task as TaskSlot); // < MAX_TASKS
+        }
+    }
+    for (task, _) in late.iter().enumerate().filter(|(_, late)| **late) {
+        wake(task as TaskSlot);
+    }
+}
+
 /// Block the running task, which queued itself inside `scope`, and return
 /// how its wait ended.
-fn wait(task: TaskSlot, scope: InterruptGuard) -> Outcome<Envelope> {
-    scheduler::block_current_with(scope);
+fn wait(task: TaskSlot, scope: InterruptGuard, timeout: Timeout) -> Outcome<Envelope> {
+    match timeout.ticks() {
+        None => scheduler::block_current_with(scope),
+        Some(0) => {
+            // Nothing else has run since it was queued, so it still waits.
+            IPC.lock().time_out(task);
+            drop(scope);
+        }
+        Some(limit) => {
+            let slot = usize::from(task);
+            IPC.lock().deadlines.sleep(slot, ticks(), limit);
+            scheduler::block_current_with(scope);
+            IPC.lock().deadlines.cancel(slot);
+        }
+    }
     IPC.lock()
         .exchange
         .finish(task)

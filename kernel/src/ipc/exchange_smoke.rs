@@ -26,6 +26,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use super::buffer::buffer_count;
 use super::buffer_smoke::Party;
+use super::Timeout;
 use super::{
     call, close, create_endpoint, current_slot, endpoint_count, receive, receive_with, reply, send,
     wait, Accept, BufferRef, Endpoint, IpcError, IpcState, Message, Outcome, IPC,
@@ -263,7 +264,7 @@ fn unlucky_receiver() -> ! {
         core::hint::black_box(ticks());
     }
 
-    let Outcome::Message(envelope) = wait(me, scope) else {
+    let Outcome::Message(envelope) = wait(me, scope, Timeout::NEVER) else {
         panic!("no message");
     };
     assert_eq!(envelope.open(Accept::NOTHING, || true), Ok(message(6)));
@@ -391,7 +392,9 @@ fn echo() -> ! {
     let (party, frames, client) = ECHO.lock().take().expect("set before the task started");
     party.enter();
     let mut received = 0;
-    while let Ok(mut request) = receive_with(endpoint(0), Accept::EVERYTHING, || true) {
+    while let Ok(mut request) =
+        receive_with(endpoint(0), Accept::EVERYTHING, Timeout::NEVER, || true)
+    {
         received += 1;
         // Wrapping: ring 3 chooses these values.
         request.label = request.label.wrapping_add(1);

@@ -4,6 +4,7 @@
 #![no_main]
 
 mod orders;
+mod service;
 
 use core::arch::asm;
 
@@ -41,6 +42,9 @@ fn main() -> i32 {
         orders::HOARD => hoard(&order),
         orders::START_ANOTHER => start_another(&order),
         orders::DRIVE => drive(),
+        orders::SERVE => service::serve(&order),
+        orders::BE_A_CLIENT => service::be_a_client(&order),
+        orders::BE_IMPATIENT => service::be_impatient(&order),
         _ => {
             crash(&order);
             CONFUSED
@@ -105,6 +109,7 @@ fn with_flags(number: u64, first: u64, second: &Message) -> syscall::Result<u64>
             inout("rax") number => _,
             in("rdi") first,
             in("rsi") second,
+            in("rdx") 0_u64, // no flags for `send`
             out("r8") result,
             out("rcx") _, out("r11") _,
         );

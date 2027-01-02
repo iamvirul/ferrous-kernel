@@ -3,29 +3,25 @@
 //!
 //! Every program starts with a send-only endpoint to init and nothing else. It
 //! asks for what it needs with [`request_log`] and the like. Init knows who is
-//! asking from the badge of the endpoint.
+//! asking from the badge of the endpoint. Like every service, init answers in the
+//! format of [`ferrous_userspace::service`] (ADR-0019).
 
 #![no_std]
 
+use ferrous_userspace::service::{read_answer, Request};
 use ferrous_userspace::syscall::{self, Accept, Result};
-use ferrous_userspace::{Handle, Message, SyscallError, BOOTSTRAP};
+use ferrous_userspace::{Handle, Message, SyscallError, BOOTSTRAP, MAX_MESSAGE_WORDS};
 
-/// Labels of requests.
+/// Labels of requests that only init knows.
 pub mod request {
-    /// A call. The answer carries a capability to write to the kernel log.
-    pub const LOG: u64 = 1;
-    /// A call. The answer's word 0 is the sum of the first two words.
-    pub const ADD: u64 = 2;
-    /// A plain message: this program is about to end.
-    pub const LEAVING: u64 = 3;
-}
+    use ferrous_userspace::service::PRIVATE;
 
-/// Labels of answers.
-pub mod answer {
-    /// The request was carried out.
-    pub const DONE: u64 = 0;
-    /// Init does not know the request, or could not carry it out.
-    pub const REFUSED: u64 = 1;
+    /// A call. The answer carries a capability to write to the kernel log.
+    pub const LOG: u64 = PRIVATE;
+    /// A call. The answer's word 0 is the sum of the first two words.
+    pub const ADD: u64 = PRIVATE + 1;
+    /// A plain message: this program is about to end.
+    pub const LEAVING: u64 = PRIVATE + 2;
 }
 
 /// Ask for a log capability.
@@ -68,16 +64,13 @@ pub fn leaving() -> Result<()> {
 /// # Errors
 ///
 /// As [`request_log`].
-pub fn call(label: u64, words: [u64; 2], accept: Accept) -> Result<Message> {
-    let message = Message {
-        label,
-        word_count: 2,
-        words: [words[0], words[1], 0, 0, 0, 0],
-        ..Message::default()
-    };
-    let answer = syscall::call_endpoint(BOOTSTRAP, &message, accept)?;
-    match answer.label {
-        answer::DONE => Ok(answer),
-        _ => Err(SyscallError::Access),
+pub fn call(label: u64, first: [u64; 2], accept: Accept) -> Result<Message> {
+    let mut words = [0; MAX_MESSAGE_WORDS];
+    words[..2].copy_from_slice(&first);
+    let request = Request::Private { label, words }.to_message();
+    let answer = syscall::call_endpoint(BOOTSTRAP, &request, accept)?;
+    match read_answer(&answer) {
+        Ok(_) => Ok(answer),
+        Err(_) => Err(SyscallError::Access),
     }
 }

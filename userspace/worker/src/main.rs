@@ -4,6 +4,7 @@
 #![no_std]
 #![no_main]
 
+use ferrous_userspace::service::{CallError, Client, Failure, Request, VERSION};
 use ferrous_userspace::syscall::{self, Accept, Result};
 use ferrous_userspace::{entry, log, set_panic_log, Rights, SyscallError, BOOTSTRAP};
 
@@ -30,8 +31,14 @@ fn work() -> Result<()> {
     // Nor can it pass on what it got, or get what init does not offer.
     let passed_on = syscall::cap_derive(log, Rights::WRITE | Rights::GRANT);
     assert_eq!(passed_on, Err(SyscallError::Access));
-    let unknown = init::call(1000, [0; 2], Accept::CAPS);
+    let unknown = init::call(u64::MAX, [0; 2], Accept::CAPS);
     assert_eq!(unknown.map(|_| ()), Err(SyscallError::Access));
+
+    // Init is a service like any other.
+    let client = Client::new(BOOTSTRAP, None);
+    assert_eq!(client.ask(&Request::Ping), Ok([VERSION, 0, 0, 0, 0, 0]));
+    let refused = Err(CallError::Failed(Failure::NotAllowed));
+    assert_eq!(client.ask(&Request::ShutDown), refused);
 
     let mut sum = 0;
     for n in 1..=ROUNDS {

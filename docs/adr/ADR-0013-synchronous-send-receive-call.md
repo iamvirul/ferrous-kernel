@@ -136,7 +136,8 @@ reply too early.
 
 *Since [ADR-0014](ADR-0014-message-buffers.md), receive and call take a last argument `flags`, and
 messages may carry a buffer. Since [ADR-0015](ADR-0015-ipc-capabilities.md), they may also carry
-capabilities.*
+capabilities. Since [ADR-0019](ADR-0019-services-and-timeouts.md), all three can have a time limit, and
+`sys_ipc_send` takes `flags` too.*
 
 All return `0` on success. Pointers name one 128-byte `Message` (ADR-0006 §3), with no
 alignment requirement.
@@ -190,7 +191,7 @@ out. Killing a *blocked* task does not exist yet; #85 must also clear any debt t
 
 ### 7. What is left out
 
-- **Timeouts.** #81 does not ask for them, and nothing yet needs one: the abandoned-call rule
+- **Timeouts.** *(Added by [ADR-0019](ADR-0019-services-and-timeouts.md) §1.)* #81 does not ask for them, and nothing yet needs one: the abandoned-call rule
   covers a server that moves on, and closing covers one that goes away. A server that simply
   hangs still hangs its clients. `Endpoint::cancel` and the scheduler's sleep queue are the
   parts a timeout needs.

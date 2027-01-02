@@ -7,6 +7,7 @@
 //!   capabilities in messages.
 //! - [`log!`] writes a formatted line to the kernel log.
 //! - [`port`] is for drivers: I/O ports that this process has attached.
+//! - [`service`] is for drivers and whoever uses them: what one asks the other.
 //!
 //! There is no allocator and no standard library. A program starts with a
 //! capability to itself and at most one more, [`BOOTSTRAP`], which its parent
@@ -30,6 +31,7 @@
 
 mod console;
 pub mod port;
+pub mod service;
 pub mod syscall;
 
 pub use console::{log_line, set_panic_log};

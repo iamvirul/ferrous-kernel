@@ -2017,6 +2017,11 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
             ferrous_kernel::io::interrupts_smoke_test();
             serial_write_str("[OK] Interrupt routing smoke test complete\r\n");
 
+            // Phase 3.1.5 — services, and waiting with a limit.
+            serial_write_str("\r\n[...] Services and timeouts smoke test (Phase 3.1.5)\r\n");
+            ferrous_kernel::ipc::service_smoke_test();
+            serial_write_str("[OK] Services and timeouts smoke test complete\r\n");
+
             // Phase 2.5.1 — init, the first program. It starts the others, and
             // the machine halts when it ends (ADR-0003 §6). The boot task has
             // nothing left to do.
@@ -2588,6 +2593,7 @@ global_asm!(
     "syscall",
     "mov r14, rax",
     "mov eax, {ipc_send}",
+    "xor edx, edx",
     "mov rdi, r14",
     "mov rsi, {kernel_high}",
     "syscall",
@@ -2641,6 +2647,7 @@ global_asm!(
     // 58. a message with a badge set by the sender → -EINVAL
     "mov qword ptr [rsp + 8], 1",
     "mov eax, {ipc_send}",
+    "xor edx, edx",
     "mov edi, {echo}",
     "mov rsi, rsp",
     "syscall",
@@ -2648,10 +2655,20 @@ global_asm!(
     "cmp rax, {einval}",
     "mov edi, 58",
     "jne 80f",
+    // 91. ipc_send with a flag that is for receiving → -EINVAL
+    "mov eax, {ipc_send}",
+    "mov edx, {accept_buffer}",
+    "mov edi, {echo}",
+    "mov rsi, rsp",
+    "syscall",
+    "cmp rax, {einval}",
+    "mov edi, 91",
+    "jne 80f",
     // 59. a capability that cannot be delegated cannot be sent → -EACCES
     "mov byte ptr [rsp + 25], 1",
     "mov qword ptr [rsp + 80], {self_cap}",
     "mov eax, {ipc_send}",
+    "xor edx, edx",
     "mov edi, {echo}",
     "mov rsi, rsp",
     "syscall",
@@ -2758,7 +2775,7 @@ global_asm!(
     "mov dword ptr [rsp + 120], {buffer_max} - 8",
     "mov dword ptr [rsp + 124], 8",
     "mov eax, {ipc_call}",
-    "mov r10d, 4",
+    "mov r10d, 8",
     "mov edi, {echo}",
     "mov rsi, rsp",
     "lea rdx, [rsp + 128]",
@@ -2800,6 +2817,7 @@ global_asm!(
     "mov [rsp + 112], r14",
     "mov dword ptr [rsp + 120], 0",
     "mov eax, {ipc_send}",
+    "xor edx, edx",
     "mov edi, {echo}",
     "mov rsi, rsp",
     "syscall",
@@ -2861,6 +2879,7 @@ global_asm!(
     // 85. rights for a capability that is not there → -EINVAL
     "mov byte ptr [rsp + 27], {use_grant}",
     "mov eax, {ipc_send}",
+    "xor edx, edx",
     "mov rdi, r14",
     "mov rsi, rsp",
     "syscall",
@@ -2919,6 +2938,7 @@ global_asm!(
     "mov rdi, r14",
     "syscall",
     "mov eax, {ipc_send}",
+    "xor edx, edx",
     "mov rdi, r14",
     "mov rsi, rsp",
     "syscall",
@@ -2930,6 +2950,7 @@ global_asm!(
     "mov qword ptr [rsp + 80], 0",
     // 63. a plain ipc_send → 0. The server then calls this program.
     "mov eax, {ipc_send}",
+    "xor edx, edx",
     "mov edi, {echo}",
     "mov rsi, rsp",
     "syscall",

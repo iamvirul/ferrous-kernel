@@ -1,0 +1,19 @@
+[package]
+name = "ferrous-service"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "What drivers and other services are asked, and what they answer (ADR-0019), host-testable"
+
+[lib]
+name = "ferrous_service"
+
+[dependencies]
+ferrous-ipc = { path = "../ipc" }
+
+[lints.rust]
+# Untrusted input: no unsafe code, ever.
+unsafe_code = "forbid"
+warnings = "warn"

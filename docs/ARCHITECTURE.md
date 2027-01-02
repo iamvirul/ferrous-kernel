@@ -144,7 +144,7 @@ The privileged kernel core consists of six major subsystems:
 - Messages can carry up to four capabilities, copied with the rights the sender chooses. Receivers opt in, and get all or none. The message holds them on the way, so they do not depend on the sender, and revocation reaches them
 - Revoking an endpoint capability ends the wait of every task queued with it
 - Send, receive and call block (implemented); a task queues and blocks in one interrupt-disabled scope, so its wake-up cannot be lost
-- Non-blocking variants and timeouts are not implemented
+- Each of them can have a time limit, and 0 means not to wait at all (flag `IPC_TIMEOUT`, [ADR-0019](adr/ADR-0019-services-and-timeouts.md)). Without one, they wait as long as it takes
 
 **Safety Guarantees**:
 - Message buffers are type-safe (Rust types)
@@ -492,6 +492,11 @@ Ferrous provides a capability-based system call interface:
 - When the interrupt comes, its line is masked, until the driver calls `sys_interrupt_acknowledge` (25). Neither a device that goes on asking nor a driver that does not answer can keep the CPU from anything else
 - A binding ends, and the line is masked, together with either capability, the endpoint or the process
 - The controllers are the two 8259s that the timer uses. The I/O APIC comes with PCI devices or a second CPU
+
+**What drivers say** ([ADR-0019](adr/ADR-0019-services-and-timeouts.md), `lib/service`, `ferrous_userspace::service`, Phase 3.1.5):
+- A driver is a service: a program that answers calls at one endpoint. What every service is asked (`Ping`, `ShutDown`, `Write`), what it answers, and how it says that it failed, is in one pure crate that both sides use. The rest is up to each service
+- The badge says who is asking: the supervisor, the kernel with an interrupt, or a client. Only the supervisor can end a service
+- Sending, receiving and calling can have a time limit, so nobody hangs together with a service that does
 
 ---
 

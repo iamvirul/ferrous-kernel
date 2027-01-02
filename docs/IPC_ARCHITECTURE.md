@@ -18,7 +18,8 @@
 >   ([ADR-0015](adr/ADR-0015-ipc-capabilities.md)).
 >
 > Endpoints, send, receive, call, reply, buffers and capabilities in messages are implemented
-> (Phases 2.4.1–2.4.4). Timeouts and non-blocking variants are not.
+> (Phases 2.4.1–2.4.4), and so are time limits, including not waiting at all, and what every service
+> is asked ([ADR-0019](adr/ADR-0019-services-and-timeouts.md)).
 
 ---
 

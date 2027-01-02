@@ -51,6 +51,21 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - An interrupt on a line without a driver is counted, and the line is now masked
 - Boot self-test 35.1–35.6, with real interrupts of the serial port
 
+#### Phase 3.1.5 - Services and Time Limits (ADR-0019)
+- Sending, receiving and calling can give up after a time, or not wait at all: flag
+  `IPC_TIMEOUT`, a last argument in milliseconds, and the new error `ETIMEDOUT` (110). What was
+  not received stays with its sender, and a late answer reaches nobody
+- `lib/service`: what every service is asked and what it answers, the same for both sides, and
+  which badge means the supervisor, an interrupt or a client
+- `ferrous_userspace::service`: the loop that every service needs, and its client
+- Boot self-test 36.1–36.6, with a service and two clients in ring 3
+
+### Changed
+
+- `sys_ipc_send` takes `flags` as its third argument, which must be 0 or `IPC_TIMEOUT`. Programs
+  that left anything in that register have to be changed
+- Init's requests have new labels, from `0x1000` on, and it answers in the format of services
+
 ---
 
 ## [0.2.0] - 2026-12-25

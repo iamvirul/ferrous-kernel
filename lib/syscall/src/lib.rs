@@ -26,6 +26,7 @@
 extern crate std;
 
 use core::marker::PhantomData;
+use core::time::Duration;
 
 /// Exclusive upper bound of the user half of the address space.
 ///
@@ -80,16 +81,16 @@ pub enum SyscallNumber {
     EndpointCreate = 9,
     /// `sys_endpoint_close(handle) -> 0`: close it for everyone (ADR-0006).
     EndpointClose = 10,
-    /// `sys_ipc_send(endpoint, message) -> 0`: blocks until it is received
-    /// (ADR-0013).
+    /// `sys_ipc_send(endpoint, message, flags, timeout) -> 0`: blocks until it
+    /// is received (ADR-0013). `flags`: [`IPC_TIMEOUT`].
     IpcSend = 11,
-    /// `sys_ipc_receive(endpoint, buffer, flags) -> 0`: blocks until a
+    /// `sys_ipc_receive(endpoint, buffer, flags, timeout) -> 0`: blocks until a
     /// message arrives (ADR-0013). `flags`: [`IPC_ACCEPT_BUFFER`],
-    /// [`IPC_ACCEPT_CAPS`].
+    /// [`IPC_ACCEPT_CAPS`], [`IPC_TIMEOUT`].
     IpcReceive = 12,
-    /// `sys_ipc_call(endpoint, message, reply, flags) -> 0`: sends, then
-    /// blocks until the answer arrives (ADR-0013). `flags`:
-    /// [`IPC_ACCEPT_BUFFER`], [`IPC_ACCEPT_CAPS`].
+    /// `sys_ipc_call(endpoint, message, reply, flags, timeout) -> 0`: sends,
+    /// then blocks until the answer arrives (ADR-0013). `flags`:
+    /// [`IPC_ACCEPT_BUFFER`], [`IPC_ACCEPT_CAPS`], [`IPC_TIMEOUT`].
     IpcCall = 13,
     /// `sys_ipc_reply(message) -> 0`: answers the call received last
     /// (ADR-0013).
@@ -134,6 +135,22 @@ pub const IPC_ACCEPT_BUFFER: u64 = 1 << 0;
 /// Flag for `sys_ipc_receive` and `sys_ipc_call`: take capabilities that come
 /// with the message. Without it, they are dropped (ADR-0015 §4).
 pub const IPC_ACCEPT_CAPS: u64 = 1 << 1;
+/// Flag for `sys_ipc_send`, `sys_ipc_receive` and `sys_ipc_call`: give up after
+/// as many milliseconds as the last argument says, with
+/// [`SyscallError::TimedOut`]. 0 means not to wait at all. Without this flag, the
+/// last argument is not looked at (ADR-0019 §1).
+pub const IPC_TIMEOUT: u64 = 1 << 2;
+
+/// The flag and the last argument that say to wait at most `timeout`, or for
+/// ever. Rounded up, so that only zero means not to wait at all.
+pub fn encode_timeout(timeout: Option<Duration>) -> (u64, u64) {
+    const NANOS_PER_MILLI: u128 = 1_000_000;
+    let Some(timeout) = timeout else {
+        return (0, 0);
+    };
+    let millis = timeout.as_nanos().div_ceil(NANOS_PER_MILLI);
+    (IPC_TIMEOUT, u64::try_from(millis).unwrap_or(u64::MAX))
+}
 
 impl SyscallNumber {
     /// The raw number placed in RAX to invoke this syscall.
@@ -212,11 +229,13 @@ pub enum SyscallError {
     EndpointClosed = 32,
     /// `ENOSYS`: unknown or reserved syscall number.
     NoSys = 38,
+    /// `ETIMEDOUT`: nobody came, or answered, in time.
+    TimedOut = 110,
 }
 
 impl SyscallError {
     /// Every error, for decoding.
-    pub const ALL: [SyscallError; 13] = [
+    pub const ALL: [SyscallError; 14] = [
         SyscallError::NoProcess,
         SyscallError::NotExecutable,
         SyscallError::BadHandle,
@@ -230,6 +249,7 @@ impl SyscallError {
         SyscallError::TooManyCaps,
         SyscallError::EndpointClosed,
         SyscallError::NoSys,
+        SyscallError::TimedOut,
     ];
 
     /// The positive errno value.
@@ -651,6 +671,25 @@ mod tests {
     }
 
     #[test]
+    fn a_timeout_is_rounded_up_to_milliseconds() {
+        assert_eq!(encode_timeout(None), (0, 0), "no flag");
+        for (nanos, millis) in [
+            (0, 0),
+            (1, 1),
+            (999, 1),
+            (1000, 1),
+            (1_000_000, 1),
+            (1_000_001, 2),
+            (20_000_000, 20),
+        ] {
+            let encoded = encode_timeout(Some(Duration::from_nanos(nanos)));
+            assert_eq!(encoded, (IPC_TIMEOUT, millis), "{nanos} ns");
+        }
+        let longest = encode_timeout(Some(Duration::MAX));
+        assert_eq!(longest, (IPC_TIMEOUT, u64::MAX));
+    }
+
+    #[test]
     fn capability_errnos_are_linux_compatible() {
         assert_eq!(SyscallError::NoProcess.errno(), 3); // ESRCH
         assert_eq!(SyscallError::BadHandle.errno(), 9); // EBADF
@@ -660,6 +699,7 @@ mod tests {
         assert_eq!(SyscallError::SystemCapsFull.errno(), 23); // ENFILE
         assert_eq!(SyscallError::TooManyCaps.errno(), 24); // EMFILE
         assert_eq!(SyscallError::EndpointClosed.errno(), 32); // EPIPE
+        assert_eq!(SyscallError::TimedOut.errno(), 110); // ETIMEDOUT
     }
 
     // --- Capability arguments ---
@@ -727,7 +767,8 @@ mod tests {
                 | SyscallError::SystemCapsFull
                 | SyscallError::TooManyCaps
                 | SyscallError::EndpointClosed
-                | SyscallError::NoSys => {}
+                | SyscallError::NoSys
+                | SyscallError::TimedOut => {}
             }
             assert_eq!(decode_result(encode_result(Err(error))), Err(error));
         }

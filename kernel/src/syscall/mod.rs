@@ -48,9 +48,11 @@ pub unsafe fn dispatch(number: u64, args: RawArgs) -> u64 {
         Ok(SyscallNumber::CapRemove) => cap::sys_cap_remove(args[0]),
         Ok(SyscallNumber::EndpointCreate) => ipc::sys_endpoint_create(args[0]),
         Ok(SyscallNumber::EndpointClose) => ipc::sys_endpoint_close(args[0]),
-        Ok(SyscallNumber::IpcSend) => ipc::sys_ipc_send(args[0], args[1]),
-        Ok(SyscallNumber::IpcReceive) => ipc::sys_ipc_receive(args[0], args[1], args[2]),
-        Ok(SyscallNumber::IpcCall) => ipc::sys_ipc_call(args[0], args[1], args[2], args[3]),
+        Ok(SyscallNumber::IpcSend) => ipc::sys_ipc_send(args[0], args[1], args[2], args[3]),
+        Ok(SyscallNumber::IpcReceive) => ipc::sys_ipc_receive(args[0], args[1], args[2], args[3]),
+        Ok(SyscallNumber::IpcCall) => {
+            ipc::sys_ipc_call(args[0], args[1], args[2], args[3], args[4])
+        }
         Ok(SyscallNumber::IpcReply) => ipc::sys_ipc_reply(args[0]),
         Ok(SyscallNumber::BufferCreate) => ipc::sys_buffer_create(args[0], args[1]),
         Ok(SyscallNumber::BufferAddress) => ipc::sys_buffer_address(args[0]),

@@ -34,7 +34,7 @@ use crate::io::attachment_count;
 use crate::ipc::buffer::buffer_count;
 use crate::ipc::{
     call, create_endpoint, endpoint_count, free_frames, receive_with, reply, Accept, IpcError,
-    Message, Party,
+    Message, Party, Timeout,
 };
 use crate::memory::address_space::active_pml4_phys;
 use crate::memory::frame_allocator::{self, PhysFrame};
@@ -187,7 +187,8 @@ fn hoarder(parent: &Parent) {
     message.cap_rights = [USE, USE, 0, 0];
     parent.give_order(&message);
 
-    let offer = receive_with(parent.endpoint_id(), TAKE_CAPS, || true).expect("its endpoint");
+    let offer = receive_with(parent.endpoint_id(), TAKE_CAPS, Timeout::NEVER, || true)
+        .expect("its endpoint");
     let handle = CapHandle::from_raw(offer.caps[0]).expect("a handle");
     let ObjectRef::Endpoint(its) = parent.held(handle) else {
         panic!("not an endpoint");
@@ -538,7 +539,8 @@ impl Parent {
 
     /// Receive the call of the probe that asks first.
     pub(crate) fn hear(&self) -> Message {
-        receive_with(self.endpoint_id(), Accept::NOTHING, || true).expect("a probe asks")
+        receive_with(self.endpoint_id(), Accept::NOTHING, Timeout::NEVER, || true)
+            .expect("a probe asks")
     }
 
     /// Start a probe, give it `order`, and wait for its end.
