@@ -493,6 +493,11 @@ Ferrous provides a capability-based system call interface:
 - A binding ends, and the line is masked, together with either capability, the endpoint or the process
 - The controllers are the two 8259s that the timer uses. The I/O APIC comes with PCI devices or a second CPU
 
+**What drivers say** ([ADR-0019](adr/ADR-0019-services-and-timeouts.md), `lib/service`, `ferrous_userspace::service`, Phase 3.1.5):
+- A driver is a service: a program that answers calls at one endpoint. What every service is asked (`Ping`, `ShutDown`, `Write`), what it answers, and how it says that it failed, is in one pure crate that both sides use. The rest is up to each service
+- The badge says who is asking: the supervisor, the kernel with an interrupt, or a client. Only the supervisor can end a service
+- Sending, receiving and calling can have a time limit, so nobody hangs together with a service that does
+
 ---
 
 ## Observability Integration
