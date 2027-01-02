@@ -1,6 +1,6 @@
 # ADR-0019: What Services Are Asked, and Waiting With a Limit
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Date:** 2027-01-02  
 **Deciders:** iamvirul  
 **Tags:** phase-3, drivers, ipc, protocol, timeouts, syscalls
@@ -271,6 +271,7 @@ such device".
 ## Status History
 
 - 2027-01-02: Created (Status: Proposed), with the implementation.
+- 2027-01-02: Accepted (PR #201), which also contains the implementation.
 
   Validated in QEMU in debug and release builds, with 256 MiB and 4 GiB, by boot checks 36.1–36.6 and check
   91 of the ring-3 program. In them, the service and its clients are programs. 411 host tests pass.
@@ -292,5 +293,5 @@ such device".
 ## Approval
 
 - **Proposed by:** iamvirul on 2027-01-02
-- **Accepted by:** —
+- **Accepted by:** iamvirul on 2027-01-02 (PR #201)
 - **Reviewed by:** —
