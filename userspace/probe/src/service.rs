@@ -51,12 +51,12 @@ pub fn serve(order: &Message) -> i32 {
 }
 
 pub fn be_a_client(order: &Message) -> i32 {
+    let [rounds, first_number, badge, ..] = order.words;
     let client = Client::new(Handle::from_raw(order.caps[0]), None);
     let mut wrong = 0;
-    let mut badge = None;
-    for n in 0..order.words[0] {
+    for n in 0..rounds {
         // Different for each round, and for each client.
-        let number = order.words[1] + n;
+        let number = first_number + n;
         let mut words = [0; MAX_MESSAGE_WORDS];
         words[0] = number;
         let answer = client.ask(&Request::Private {
@@ -64,7 +64,7 @@ pub fn be_a_client(order: &Message) -> i32 {
             words,
         });
         let is_right = matches!(answer, Ok([double, who, ..])
-            if double == 2 * number && *badge.get_or_insert(who) == who);
+            if double == 2 * number && who == badge);
         let written = client.write_all(&[1; 100]);
         wrong += i32::from(!is_right) + i32::from(written.is_err());
     }

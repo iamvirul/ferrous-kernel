@@ -144,7 +144,7 @@ The privileged kernel core consists of six major subsystems:
 - Messages can carry up to four capabilities, copied with the rights the sender chooses. Receivers opt in, and get all or none. The message holds them on the way, so they do not depend on the sender, and revocation reaches them
 - Revoking an endpoint capability ends the wait of every task queued with it
 - Send, receive and call block (implemented); a task queues and blocks in one interrupt-disabled scope, so its wake-up cannot be lost
-- Non-blocking variants and timeouts are not implemented
+- Each of them can have a time limit, and 0 means not to wait at all (flag `IPC_TIMEOUT`, [ADR-0019](adr/ADR-0019-services-and-timeouts.md)). Without one, they wait as long as it takes
 
 **Safety Guarantees**:
 - Message buffers are type-safe (Rust types)

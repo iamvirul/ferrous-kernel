@@ -9,8 +9,8 @@ use core::time::Duration;
 use ferrous_cap::{DeviceKind, Rights};
 use ferrous_ipc::{Message, MESSAGE_SIZE};
 use ferrous_syscall::{
-    decode_result, unpack_cap_info, ExitStatus, SyscallError, SyscallNumber, IPC_ACCEPT_BUFFER,
-    IPC_ACCEPT_CAPS, IPC_TIMEOUT,
+    decode_result, encode_timeout, unpack_cap_info, ExitStatus, SyscallError, SyscallNumber,
+    IPC_ACCEPT_BUFFER, IPC_ACCEPT_CAPS,
 };
 
 /// The result of a system call.
@@ -189,7 +189,7 @@ pub fn send(endpoint: Handle, message: &Message) -> Result<()> {
 
 /// [`send`], but only if somebody receives it in time. Otherwise it was not sent.
 pub fn send_within(endpoint: Handle, message: &Message, timeout: Option<Duration>) -> Result<()> {
-    let (flag, millis) = timeout_args(timeout);
+    let (flag, millis) = encode_timeout(timeout);
     let args = [endpoint.0, address(message), flag, millis, 0];
     call(SyscallNumber::IpcSend, args).map(drop)
 }
@@ -205,7 +205,7 @@ pub fn receive_within(
     accept: Accept,
     timeout: Option<Duration>,
 ) -> Result<Message> {
-    let (flag, millis) = timeout_args(timeout);
+    let (flag, millis) = encode_timeout(timeout);
     let mut message = Message::default();
     let args = [
         endpoint.0,
@@ -231,7 +231,7 @@ pub fn call_within(
     accept: Accept,
     timeout: Option<Duration>,
 ) -> Result<Message> {
-    let (flag, millis) = timeout_args(timeout);
+    let (flag, millis) = encode_timeout(timeout);
     let mut answer = Message::default();
     let args = [
         endpoint.0,
@@ -304,15 +304,6 @@ pub fn process_wait(process: Handle) -> Result<ExitStatus> {
 // ---------------------------------------------------------------------------
 
 const _: () = assert!(core::mem::size_of::<Message>() == MESSAGE_SIZE);
-
-/// The flag and the last argument of a call that may take this long.
-fn timeout_args(timeout: Option<Duration>) -> (u64, u64) {
-    let Some(timeout) = timeout else {
-        return (0, 0);
-    };
-    let millis = timeout.as_micros().div_ceil(1000);
-    (IPC_TIMEOUT, u64::try_from(millis).unwrap_or(u64::MAX))
-}
 
 fn address(message: &Message) -> u64 {
     core::ptr::from_ref(message) as u64

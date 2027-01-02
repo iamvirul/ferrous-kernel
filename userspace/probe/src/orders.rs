@@ -84,8 +84,9 @@ pub const COUNT: u64 = 0x1001;
 /// long as the parent wants.
 pub const HANG: u64 = 0x1002;
 
-/// Be a client of that service, which cap 0 is the way to: ask word 0 times.
-/// Exits with the number of wrong answers.
+/// Be a client of that service, which cap 0 is the way to: ask word 0 times to
+/// double a number, the first of them word 1. The badge must be word 2. Exits with
+/// the number of wrong answers.
 pub const BE_A_CLIENT: u64 = 43;
 /// Try out waiting with a limit at the endpoint of cap 0, which nobody else uses.
 /// Exits with the number of the first check that failed.

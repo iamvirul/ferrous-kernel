@@ -26,6 +26,7 @@
 extern crate std;
 
 use core::marker::PhantomData;
+use core::time::Duration;
 
 /// Exclusive upper bound of the user half of the address space.
 ///
@@ -139,6 +140,17 @@ pub const IPC_ACCEPT_CAPS: u64 = 1 << 1;
 /// [`SyscallError::TimedOut`]. 0 means not to wait at all. Without this flag, the
 /// last argument is not looked at (ADR-0019 §1).
 pub const IPC_TIMEOUT: u64 = 1 << 2;
+
+/// The flag and the last argument that say to wait at most `timeout`, or for
+/// ever. Rounded up, so that only zero means not to wait at all.
+pub fn encode_timeout(timeout: Option<Duration>) -> (u64, u64) {
+    const NANOS_PER_MILLI: u128 = 1_000_000;
+    let Some(timeout) = timeout else {
+        return (0, 0);
+    };
+    let millis = timeout.as_nanos().div_ceil(NANOS_PER_MILLI);
+    (IPC_TIMEOUT, u64::try_from(millis).unwrap_or(u64::MAX))
+}
 
 impl SyscallNumber {
     /// The raw number placed in RAX to invoke this syscall.
@@ -656,6 +668,25 @@ mod tests {
         assert_eq!(SyscallError::Fault.to_return_value() as i64, -14);
         assert_eq!(SyscallError::Invalid.to_return_value() as i64, -22);
         assert_eq!(SyscallError::NoSys.to_return_value() as i64, -38);
+    }
+
+    #[test]
+    fn a_timeout_is_rounded_up_to_milliseconds() {
+        assert_eq!(encode_timeout(None), (0, 0), "no flag");
+        for (nanos, millis) in [
+            (0, 0),
+            (1, 1),
+            (999, 1),
+            (1000, 1),
+            (1_000_000, 1),
+            (1_000_001, 2),
+            (20_000_000, 20),
+        ] {
+            let encoded = encode_timeout(Some(Duration::from_nanos(nanos)));
+            assert_eq!(encoded, (IPC_TIMEOUT, millis), "{nanos} ns");
+        }
+        let longest = encode_timeout(Some(Duration::MAX));
+        assert_eq!(longest, (IPC_TIMEOUT, u64::MAX));
     }
 
     #[test]

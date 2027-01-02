@@ -178,7 +178,7 @@ fn from_a_program(parent: &Parent) {
     let inbox = Inbox::new(parent);
     let program = parent.start(PROBE);
     let both = Rights::READ | Rights::WRITE;
-    parent.give_order(&with_cap(orders::BE_IMPATIENT, inbox.whole, both, [0; 2]));
+    parent.give_order(&with_cap(orders::BE_IMPATIENT, inbox.whole, both, [0; 3]));
     let end = program::wait(program.id).expect("not collected yet");
     assert_eq!(end, ExitStatus::Exited(0), "the check that failed");
     inbox.close();
@@ -258,7 +258,7 @@ fn many_questions(parent: &Parent) {
     let clients = [(11, 1_000), (12, 2_000_000)].map(|(badge, first_number)| {
         let way = service.inbox.badged(Sender::Client(badge));
         let client = parent.start(PROBE);
-        let words = [ROUNDS, first_number];
+        let words = [ROUNDS, first_number, badge];
         parent.give_order(&with_cap(orders::BE_A_CLIENT, way, Rights::WRITE, words));
         client
     });
@@ -338,7 +338,7 @@ impl Service {
         let client = inbox.badged(Sender::Client(CLIENT));
         let supervisor = inbox.badged(Sender::Supervisor);
         let process = parent.start(PROBE);
-        parent.give_order(&with_cap(orders::SERVE, inbox.whole, Rights::READ, [0; 2]));
+        parent.give_order(&with_cap(orders::SERVE, inbox.whole, Rights::READ, [0; 3]));
         assert!(is_ready(&parent.hear()), "it says so first");
         Self {
             process,
@@ -382,10 +382,10 @@ fn private(label: u64, word: u64) -> Request {
 }
 
 /// An order that brings a capability with `rights`, and `words`.
-fn with_cap(label: u64, handle: u64, rights: Rights, words: [u64; 2]) -> Message {
+fn with_cap(label: u64, handle: u64, rights: Rights, words: [u64; 3]) -> Message {
     Message {
-        word_count: 2,
-        words: [words[0], words[1], 0, 0, 0, 0],
+        word_count: 3,
+        words: [words[0], words[1], words[2], 0, 0, 0],
         cap_count: 1,
         caps: [handle, 0, 0, 0],
         cap_rights: [rights.bits() as u8, 0, 0, 0],

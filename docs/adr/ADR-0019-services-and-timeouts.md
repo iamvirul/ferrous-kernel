@@ -273,9 +273,9 @@ such device".
 - 2027-01-02: Created (Status: Proposed), with the implementation.
 
   Validated in QEMU in debug and release builds, with 256 MiB and 4 GiB, by boot checks 36.1–36.6 and check
-  91 of the ring-3 program. In them, the service and its clients are programs. 410 host tests pass.
+  91 of the ring-3 program. In them, the service and its clients are programs. 411 host tests pass.
 
-  All 27 mutants are caught.
+  All 28 mutants are caught.
 
   Not exercised by any test: real hardware, a limit and a message at the very same tick (the order is decided
   under one lock), and a service for a real device, which comes with #112.
