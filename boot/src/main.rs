@@ -2017,6 +2017,11 @@ extern "sysv64" fn kernel_main(boot_info: &'static KernelBootInfo) -> ! {
             ferrous_kernel::io::interrupts_smoke_test();
             serial_write_str("[OK] Interrupt routing smoke test complete\r\n");
 
+            // Phase 3.1.5 — services, and waiting with a limit.
+            serial_write_str("\r\n[...] Services and timeouts smoke test (Phase 3.1.5)\r\n");
+            ferrous_kernel::ipc::service_smoke_test();
+            serial_write_str("[OK] Services and timeouts smoke test complete\r\n");
+
             // Phase 2.5.1 — init, the first program. It starts the others, and
             // the machine halts when it ends (ADR-0003 §6). The boot task has
             // nothing left to do.

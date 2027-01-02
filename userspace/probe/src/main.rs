@@ -4,6 +4,7 @@
 #![no_main]
 
 mod orders;
+mod service;
 
 use core::arch::asm;
 
@@ -41,6 +42,9 @@ fn main() -> i32 {
         orders::HOARD => hoard(&order),
         orders::START_ANOTHER => start_another(&order),
         orders::DRIVE => drive(),
+        orders::SERVE => service::serve(&order),
+        orders::BE_A_CLIENT => service::be_a_client(&order),
+        orders::BE_IMPATIENT => service::be_impatient(&order),
         _ => {
             crash(&order);
             CONFUSED

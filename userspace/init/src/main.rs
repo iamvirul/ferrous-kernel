@@ -9,9 +9,10 @@
 #![no_main]
 
 use ferrous_syscall::{INIT_ENDPOINTS_HANDLE, INIT_FRAMES_HANDLE, INIT_LOG_HANDLE};
+use ferrous_userspace::service::{done, Failure, Request, VERSION};
 use ferrous_userspace::syscall::{self, Accept, Result};
 use ferrous_userspace::{entry, log, set_panic_log, ExitStatus, Handle, Message, Rights};
-use init::{answer, request};
+use init::request;
 
 entry!(main);
 
@@ -98,23 +99,23 @@ fn start_programs(children: &mut [Option<Child>]) -> Result<Handle> {
 
 /// Carry out a request. Returns the answer.
 fn handle(message: &Message) -> Message {
-    let mut reply = Message {
-        label: answer::DONE,
-        ..Message::default()
+    let answer = match Request::from_message(message) {
+        Ok(Request::Ping) => Ok(done(&[VERSION])),
+        Ok(Request::ShutDown) => Err(Failure::NotAllowed),
+        Ok(Request::Private { label, words }) => match label {
+            request::LOG => Ok(Message {
+                cap_count: 1,
+                caps: [LOG.raw(), 0, 0, 0],
+                cap_rights: [Rights::WRITE.bits() as u8, 0, 0, 0],
+                ..done(&[])
+            }),
+            request::ADD => Ok(done(&[words[0].wrapping_add(words[1])])),
+            _ => Err(Failure::UnknownRequest),
+        },
+        Ok(Request::Write(_)) => Err(Failure::UnknownRequest),
+        Err(failure) => Err(failure),
     };
-    match message.label {
-        request::LOG => {
-            reply.cap_count = 1;
-            reply.caps[0] = LOG.raw();
-            reply.cap_rights[0] = Rights::WRITE.bits() as u8;
-        }
-        request::ADD => {
-            reply.word_count = 1;
-            reply.words[0] = message.words[0].wrapping_add(message.words[1]);
-        }
-        _ => reply.label = answer::REFUSED,
-    }
-    reply
+    answer.unwrap_or_else(Failure::to_message)
 }
 
 /// Program `n` has said that it is about to end. Wait for that and clean up.

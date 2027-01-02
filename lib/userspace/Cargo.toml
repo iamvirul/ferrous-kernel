@@ -10,6 +10,7 @@ description = "What a Ferrous program needs: entry point, panic handler, system 
 [dependencies]
 ferrous-cap = { path = "../cap" }
 ferrous-ipc = { path = "../ipc" }
+ferrous-service = { path = "../service" }
 ferrous-syscall = { path = "../syscall" }
 
 [lints.rust]

@@ -71,3 +71,22 @@ pub const BIND: u64 = 39;
 pub const AWAIT: u64 = 40;
 /// Acknowledge the interrupt.
 pub const ACKNOWLEDGE: u64 = 41;
+
+/// Be a service at the endpoint of cap 0, until the supervisor says to end. Exits
+/// with 0, or with the error of receiving.
+pub const SERVE: u64 = 42;
+/// What this service can be asked, besides what every service can. Word 0 times 2,
+/// and then the client's badge.
+pub const DOUBLE: u64 = 0x1000;
+/// Number of bytes written so far, their sum, and number of interrupts.
+pub const COUNT: u64 = 0x1001;
+/// Call the bootstrap endpoint, and only then answer: a service that hangs for as
+/// long as the parent wants.
+pub const HANG: u64 = 0x1002;
+
+/// Be a client of that service, which cap 0 is the way to: ask word 0 times.
+/// Exits with the number of wrong answers.
+pub const BE_A_CLIENT: u64 = 43;
+/// Try out waiting with a limit at the endpoint of cap 0, which nobody else uses.
+/// Exits with the number of the first check that failed.
+pub const BE_IMPATIENT: u64 = 44;

@@ -47,6 +47,7 @@ mod caps_smoke;
 mod envelope;
 mod exchange_smoke;
 pub mod interrupts;
+mod service_smoke;
 mod smoke;
 mod timeout;
 
@@ -59,6 +60,7 @@ pub use exchange_smoke::{smoke_test as exchange_smoke_test, start_echo_server, U
 pub use ferrous_ipc::{
     BufferRef, Channel, ChannelSide, Endpoint, EndpointError, EndpointState, Message, MESSAGE_SIZE,
 };
+pub use service_smoke::smoke_test as service_smoke_test;
 pub use smoke::smoke_test;
 pub use timeout::Timeout;
 

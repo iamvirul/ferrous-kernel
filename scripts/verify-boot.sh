@@ -428,8 +428,15 @@ EXPECTED_STRINGS=(
     "[OK] 35.4) a binding ends at once with what it needs, and can be made again"
     "[OK] 35.5) an idle CPU turns to the driver as soon as the interrupt comes"
     "[OK] 35.6) an interrupt that nobody expects is counted and silenced"
+    "[OK] 36.1) receiving gives up after the time it was given, and not before"
+    "[OK] 36.2) what nobody receives in time stays with its sender"
+    "[OK] 36.3) a service that hangs holds up nobody, and can go on"
+    "[OK] 36.4) a program can wait with a limit, for each kind of message"
+    "[OK] 36.5) a service answers what every service does, and refuses the rest"
+    "[OK] 36.6) two clients get 100 answers each, and the right ones"
     "[OK] Device table smoke test complete"
     "[OK] Interrupt routing smoke test complete"
+    "[OK] Services and timeouts smoke test complete"
 
     # Phase 2.5.1, 2.5.3 — init and the programs it starts (ADR-0003 §6).
     # The kernel's own lines; the programs' are below, in debug builds only.
