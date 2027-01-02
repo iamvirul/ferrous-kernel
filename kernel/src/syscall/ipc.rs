@@ -1,22 +1,28 @@
-//! IPC syscalls (ADR-0006 §6, ADR-0013 §4, ADR-0014 §5, ADR-0015 §4).
+//! IPC syscalls (ADR-0006 §6, ADR-0013 §4, ADR-0014 §5, ADR-0015 §4,
+//! ADR-0019 §1).
 //!
 //! As with the capability syscalls, the caller comes from the scheduler and
 //! no endpoint id is ever returned. Arguments are checked in one order: the
 //! handle and its rights, then the pointers, then the message. A caller
 //! without authority learns nothing about the rest.
 
-use ferrous_syscall::{SyscallError, SyscallResult, UserPtr, IPC_ACCEPT_BUFFER, IPC_ACCEPT_CAPS};
+use ferrous_syscall::{
+    SyscallError, SyscallResult, UserPtr, IPC_ACCEPT_BUFFER, IPC_ACCEPT_CAPS, IPC_TIMEOUT,
+};
 
 use super::cap::{caller, errno, handle_arg};
 use super::user_memory::{check_user_writable, copy_from_user, copy_to_user};
 use crate::cap::{ObjectRef, ObjectType, Rights};
-use crate::ipc::{self, buffer, Accept, BufferError, IpcError, Message, Via, MESSAGE_SIZE};
+use crate::ipc::{
+    self, buffer, Accept, BufferError, IpcError, Message, Timeout, Via, MESSAGE_SIZE,
+};
 
 /// Map an IPC error to its syscall errno (ADR-0006 §6).
 pub(crate) fn ipc_errno(error: IpcError) -> SyscallError {
     match error {
         IpcError::Closed => SyscallError::EndpointClosed,
         IpcError::NoCaller => SyscallError::NoProcess,
+        IpcError::TimedOut => SyscallError::TimedOut,
         IpcError::TableFull => SyscallError::SystemCapsFull,
         IpcError::Capability(error) => errno(error),
         IpcError::Buffer(error) => match error {
@@ -53,52 +59,68 @@ pub fn sys_endpoint_close(handle: u64) -> SyscallResult {
     Ok(0)
 }
 
-/// `sys_ipc_send(endpoint, message) -> 0`: blocks until a receiver takes the
-/// message. Needs `WRITE`.
+/// `sys_ipc_send(endpoint, message, flags, timeout) -> 0`: blocks until a
+/// receiver takes the message. Needs `WRITE`.
 ///
 /// # Safety
 ///
 /// Same as [`super::dispatch`].
-pub unsafe fn sys_ipc_send(endpoint: u64, message: u64) -> SyscallResult {
+pub unsafe fn sys_ipc_send(endpoint: u64, message: u64, flags: u64, timeout: u64) -> SyscallResult {
     let via = endpoint_arg(endpoint, Rights::WRITE)?;
-    let message = checked_message(read_message(message)?)?;
-    ipc::send(via, &message).map_err(ipc_errno)?;
+    let bytes = read_message(message)?;
+    let (accept, timeout) = flags_arg(flags, timeout)?;
+    if accept != Accept::NOTHING {
+        return Err(SyscallError::Invalid); // nothing comes back
+    }
+    let message = checked_message(bytes)?;
+    ipc::send_within(via, &message, timeout).map_err(ipc_errno)?;
     Ok(0)
 }
 
-/// `sys_ipc_receive(endpoint, message, flags) -> 0`: blocks until a message
-/// arrives. Needs `READ`.
+/// `sys_ipc_receive(endpoint, message, flags, timeout) -> 0`: blocks until a
+/// message arrives. Needs `READ`.
 ///
 /// # Safety
 ///
 /// Same as [`super::dispatch`].
-pub unsafe fn sys_ipc_receive(endpoint: u64, message: u64, flags: u64) -> SyscallResult {
+pub unsafe fn sys_ipc_receive(
+    endpoint: u64,
+    message: u64,
+    flags: u64,
+    timeout: u64,
+) -> SyscallResult {
     let via = endpoint_arg(endpoint, Rights::READ)?;
     let output = output_message(message)?;
-    let accept = accept_arg(flags)?;
+    let (accept, timeout) = flags_arg(flags, timeout)?;
     // SAFETY: still on this syscall's path, with the caller's CR3.
     let ready = || unsafe { check_user_writable(output) }.is_ok();
-    let received = ipc::receive_with(via, accept, ready).map_err(ipc_errno)?;
+    let received = ipc::receive_with(via, accept, timeout, ready).map_err(ipc_errno)?;
     copy_to_user(output, &received.to_bytes())?;
     Ok(0)
 }
 
-/// `sys_ipc_call(endpoint, message, reply, flags) -> 0`: sends, then blocks
-/// until the answer is in `reply`, which may be the same memory. Needs
+/// `sys_ipc_call(endpoint, message, reply, flags, timeout) -> 0`: sends, then
+/// blocks until the answer is in `reply`, which may be the same memory. Needs
 /// `WRITE`.
 ///
 /// # Safety
 ///
 /// Same as [`super::dispatch`].
-pub unsafe fn sys_ipc_call(endpoint: u64, message: u64, reply: u64, flags: u64) -> SyscallResult {
+pub unsafe fn sys_ipc_call(
+    endpoint: u64,
+    message: u64,
+    reply: u64,
+    flags: u64,
+    timeout: u64,
+) -> SyscallResult {
     let via = endpoint_arg(endpoint, Rights::WRITE)?;
     let bytes = read_message(message)?;
     let output = output_message(reply)?;
-    let accept = accept_arg(flags)?;
+    let (accept, timeout) = flags_arg(flags, timeout)?;
     let message = checked_message(bytes)?;
     // SAFETY: still on this syscall's path, with the caller's CR3.
     let ready = || unsafe { check_user_writable(output) }.is_ok();
-    let answer = ipc::call_with(via, &message, accept, ready).map_err(ipc_errno)?;
+    let answer = ipc::call_with(via, &message, accept, timeout, ready).map_err(ipc_errno)?;
     copy_to_user(output, &answer.to_bytes())?;
     Ok(0)
 }
@@ -179,13 +201,20 @@ fn checked_message(bytes: [u8; MESSAGE_SIZE]) -> Result<Message, SyscallError> {
     Ok(message)
 }
 
-/// Decode the `flags` of receive and call. Unknown bits are refused.
-fn accept_arg(flags: u64) -> Result<Accept, SyscallError> {
-    if flags & !(IPC_ACCEPT_BUFFER | IPC_ACCEPT_CAPS) != 0 {
+/// Decode `flags`, and `timeout`, in milliseconds, if they say that there is
+/// one. Unknown bits are refused.
+fn flags_arg(flags: u64, timeout: u64) -> Result<(Accept, Timeout), SyscallError> {
+    if flags & !(IPC_ACCEPT_BUFFER | IPC_ACCEPT_CAPS | IPC_TIMEOUT) != 0 {
         return Err(SyscallError::Invalid);
     }
-    Ok(Accept {
+    let accept = Accept {
         buffer: flags & IPC_ACCEPT_BUFFER != 0,
         caps: flags & IPC_ACCEPT_CAPS != 0,
-    })
+    };
+    let timeout = if flags & IPC_TIMEOUT != 0 {
+        Timeout::millis(timeout)
+    } else {
+        Timeout::NEVER
+    };
+    Ok((accept, timeout))
 }

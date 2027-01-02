@@ -372,7 +372,7 @@ EXPECTED_STRINGS=(
     "[OK] 17.3) User code + stack pages mapped"
 
     # Phase 2.1.5 — System call interface. The ring-3 program checks every
-    # syscall result itself and exits with code 0 only if all 89 checks
+    # syscall result itself and exits with code 0 only if all 90 checks
     # passed (a non-zero code names the failing check), so this line proves
     # the dispatcher, the error encoding, repeated SYSCALL/SYSRET, and
     # (checks 15-37, ADR-0011) the capability syscalls. It runs with init's

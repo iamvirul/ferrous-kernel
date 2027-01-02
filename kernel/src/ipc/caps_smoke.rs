@@ -31,6 +31,7 @@ use ferrous_syscall::{pack_cap_info, SyscallError, SELF_HANDLE};
 
 use super::buffer::buffer_count;
 use super::buffer_smoke::{enter, free_frames, start, wait_for, Party, KERNEL_PID};
+use super::Timeout;
 use super::{
     call_with, create_endpoint, endpoint_count, receive_with, reply, send, Accept, Message, IPC,
 };
@@ -375,7 +376,7 @@ fn nothing_is_lost(world: &World) {
 
     let sent = send_all();
     let via = endpoint_arg(*root, READ).expect("A may receive");
-    let got = receive_with(via, Accept::EVERYTHING, || false).map_err(ipc_errno);
+    let got = receive_with(via, Accept::EVERYTHING, Timeout::NEVER, || false).map_err(ipc_errno);
     assert_eq!(got, Err(SyscallError::Fault));
     assert_eq!((sent.done(), state()), (Ok(()), before), "cannot be told");
 
@@ -490,7 +491,7 @@ fn revoked_while_waiting(world: &World) {
     sys_cap_revoke(both).expect("revoke");
     let sent = send(via, &labelled(1)).map_err(ipc_errno);
     assert_eq!(sent, dead);
-    let received = receive_with(via, Accept::NOTHING, || true).map_err(ipc_errno);
+    let received = receive_with(via, Accept::NOTHING, Timeout::NEVER, || true).map_err(ipc_errno);
     assert_eq!(received.map(|_| ()), dead);
 
     until_waiting(id, 0);
@@ -564,11 +565,18 @@ fn send_through(handle: u64, message: &Message) -> Result<(), SyscallError> {
 }
 
 fn call_through(handle: u64, message: &Message, accept: Accept) -> Result<Message, SyscallError> {
-    call_with(endpoint_arg(handle, SEND)?, message, accept, || true).map_err(ipc_errno)
+    call_with(
+        endpoint_arg(handle, SEND)?,
+        message,
+        accept,
+        Timeout::NEVER,
+        || true,
+    )
+    .map_err(ipc_errno)
 }
 
 fn receive_through(handle: u64, accept: Accept) -> Result<Message, SyscallError> {
-    receive_with(endpoint_arg(handle, READ)?, accept, || true).map_err(ipc_errno)
+    receive_with(endpoint_arg(handle, READ)?, accept, Timeout::NEVER, || true).map_err(ipc_errno)
 }
 
 /// A capability for a client, which the running process keeps to revoke it.

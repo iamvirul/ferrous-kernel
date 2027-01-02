@@ -28,6 +28,7 @@ use ferrous_ipc::{buffer_address, BufferMode, BufferRef, MAX_BUFFERS, MAX_BUFFER
 use ferrous_syscall::{SyscallError, INIT_FRAMES_HANDLE, SELF_HANDLE};
 
 use super::buffer::buffer_count;
+use super::Timeout;
 use super::{
     call_with, close, receive_with, reply, send, Accept, BufferError, Endpoint, IpcError, Message,
     IPC,
@@ -190,7 +191,14 @@ fn moving(frames: u64, client: &Party, server: &Party) {
 
         let task = start(checking_server);
         let message = carrying(handle, 5, FULL - 5, BufferMode::MOVE);
-        let answer = call_with(endpoint(), &message, Accept::NOTHING, || true).expect("answer");
+        let answer = call_with(
+            endpoint(),
+            &message,
+            Accept::NOTHING,
+            Timeout::NEVER,
+            || true,
+        )
+        .expect("answer");
         assert_eq!(answer.words[0], sum_of(5, FULL - 5), "every byte arrived");
         assert_eq!(SEEN_ADDRESS.load(Ordering::Acquire), at, "same address");
         assert_eq!(SEEN_OFFSET.load(Ordering::Acquire), 5);
@@ -238,7 +246,14 @@ fn copying(client: &Party, server: &Party) {
 
     let task = start(checking_server);
     let message = carrying(handle, 4000, 600, BufferMode::COPY);
-    let answer = call_with(endpoint(), &message, Accept::NOTHING, || true).expect("answer");
+    let answer = call_with(
+        endpoint(),
+        &message,
+        Accept::NOTHING,
+        Timeout::NEVER,
+        || true,
+    )
+    .expect("answer");
     assert_eq!(
         answer.words[0],
         sum_of(4000, 600),
@@ -257,7 +272,14 @@ fn copying(client: &Party, server: &Party) {
     assert_eq!(refused, Err(BufferError::BadRange.into()));
     let task = start(checking_server);
     let largest = carrying(handle, 0, PAGE - 1, BufferMode::COPY);
-    let answer = call_with(endpoint(), &largest, Accept::NOTHING, || true).expect("answer");
+    let answer = call_with(
+        endpoint(),
+        &largest,
+        Accept::NOTHING,
+        Timeout::NEVER,
+        || true,
+    )
+    .expect("answer");
     assert_eq!(answer.words[0], sum_of(0, PAGE - 1), "the largest copy");
     wait_for(task, TaskState::Exiting);
     // A system call would have rejected these; a kernel task's are not checked.
@@ -272,7 +294,14 @@ fn copying(client: &Party, server: &Party) {
 
     let task = start(checking_server);
     let message = carrying(handle, 0, 10, BufferMode::MOVE);
-    let answer = call_with(endpoint(), &message, Accept::NOTHING, || true).expect("answer");
+    let answer = call_with(
+        endpoint(),
+        &message,
+        Accept::NOTHING,
+        Timeout::NEVER,
+        || true,
+    )
+    .expect("answer");
     assert_eq!(answer.words[0], sum_of(0, 10), "moving allocates nothing");
     wait_for(task, TaskState::Exiting);
     assert_eq!(buffer_count(), 0);
@@ -319,7 +348,7 @@ fn nothing_is_lost(frames: u64, server: &Party) {
     let handle = sys_buffer_create(frames, 1).expect("create");
     let task = start(silent_server);
     let message = carrying(handle, 0, 1, BufferMode::MOVE);
-    let answer = call_with(endpoint(), &message, A_BUFFER, || true);
+    let answer = call_with(endpoint(), &message, A_BUFFER, Timeout::NEVER, || true);
     assert_eq!(answer, Err(IpcError::Closed));
     assert_eq!(sys_buffer_address(handle), Err(SyscallError::BadHandle));
     wait_for(task, TaskState::Exiting);
@@ -408,7 +437,7 @@ fn stale_translations(frames: u64, space: &mut AddressSpace) {
 /// the bytes in range, and releases it.
 fn checking_server() -> ! {
     become_server();
-    let got = receive_with(endpoint(), A_BUFFER, || true).expect("a message");
+    let got = receive_with(endpoint(), A_BUFFER, Timeout::NEVER, || true).expect("a message");
     let handle = got.buffer.handle;
     let at = sys_buffer_address(handle).expect("the buffer is mine");
     SEEN_ADDRESS.store(at, Ordering::Release);
@@ -436,7 +465,8 @@ fn checking_server() -> ! {
 /// Does not ask for buffers.
 fn deaf_server() -> ! {
     become_server();
-    let got = receive_with(endpoint(), Accept::NOTHING, || true).expect("a message");
+    let got =
+        receive_with(endpoint(), Accept::NOTHING, Timeout::NEVER, || true).expect("a message");
     REFUSED_AS_EXPECTED.store(got.buffer.is_null(), Ordering::Release);
     exit_current()
 }
@@ -444,7 +474,7 @@ fn deaf_server() -> ! {
 /// Can no longer take the message once it is there.
 fn blind_server() -> ! {
     become_server();
-    let got = receive_with(endpoint(), A_BUFFER, || false);
+    let got = receive_with(endpoint(), A_BUFFER, Timeout::NEVER, || false);
     let expected = Err(BufferError::ReceiverGone.into());
     REFUSED_AS_EXPECTED.store(got == expected, Ordering::Release);
     exit_current()
@@ -459,7 +489,7 @@ fn full_server() -> ! {
     while let Ok(handle) = mint_into(space, ObjectRef::DebugLog, Rights::NONE) {
         last = Some(handle);
     }
-    let got = receive_with(endpoint(), A_BUFFER, || true);
+    let got = receive_with(endpoint(), A_BUFFER, Timeout::NEVER, || true);
     let expected = Err(IpcError::Capability(CapError::TableFull));
     REFUSED_AS_EXPECTED.store(got == expected, Ordering::Release);
     assert!(last.is_some());
@@ -471,7 +501,7 @@ fn full_server() -> ! {
 /// Takes the buffer and never answers the call.
 fn silent_server() -> ! {
     become_server();
-    let got = receive_with(endpoint(), A_BUFFER, || true).expect("a message");
+    let got = receive_with(endpoint(), A_BUFFER, Timeout::NEVER, || true).expect("a message");
     sys_buffer_release(got.buffer.handle).expect("release");
     exit_current()
 }
@@ -479,7 +509,7 @@ fn silent_server() -> ! {
 /// Takes the buffer and keeps it.
 fn hoarding_server() -> ! {
     become_server();
-    let got = receive_with(endpoint(), A_BUFFER, || true).expect("a message");
+    let got = receive_with(endpoint(), A_BUFFER, Timeout::NEVER, || true).expect("a message");
     assert!(!got.buffer.is_null());
     exit_current()
 }

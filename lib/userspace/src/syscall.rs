@@ -4,11 +4,13 @@
 //! memory that is passed to it as `&mut`. Errors are the kernel's
 //! [`SyscallError`].
 
+use core::time::Duration;
+
 use ferrous_cap::{DeviceKind, Rights};
 use ferrous_ipc::{Message, MESSAGE_SIZE};
 use ferrous_syscall::{
     decode_result, unpack_cap_info, ExitStatus, SyscallError, SyscallNumber, IPC_ACCEPT_BUFFER,
-    IPC_ACCEPT_CAPS,
+    IPC_ACCEPT_CAPS, IPC_TIMEOUT,
 };
 
 /// The result of a system call.
@@ -177,29 +179,66 @@ pub fn endpoint_close(endpoint: Handle) -> Result<()> {
     call(SyscallNumber::EndpointClose, [endpoint.0, 0, 0, 0, 0]).map(drop)
 }
 
+// The functions that take a `timeout` give up after it with
+// [`SyscallError::TimedOut`]. Zero means not to wait at all, and `None` for ever.
+
 /// Send `message`. Returns once it has been received.
 pub fn send(endpoint: Handle, message: &Message) -> Result<()> {
-    let args = [endpoint.0, address(message), 0, 0, 0];
+    send_within(endpoint, message, None)
+}
+
+/// [`send`], but only if somebody receives it in time. Otherwise it was not sent.
+pub fn send_within(endpoint: Handle, message: &Message, timeout: Option<Duration>) -> Result<()> {
+    let (flag, millis) = timeout_args(timeout);
+    let args = [endpoint.0, address(message), flag, millis, 0];
     call(SyscallNumber::IpcSend, args).map(drop)
 }
 
 /// Wait for a message.
 pub fn receive(endpoint: Handle, accept: Accept) -> Result<Message> {
+    receive_within(endpoint, accept, None)
+}
+
+/// [`receive`], if a message comes in time.
+pub fn receive_within(
+    endpoint: Handle,
+    accept: Accept,
+    timeout: Option<Duration>,
+) -> Result<Message> {
+    let (flag, millis) = timeout_args(timeout);
     let mut message = Message::default();
-    let args = [endpoint.0, address_mut(&mut message), accept.flags(), 0, 0];
+    let args = [
+        endpoint.0,
+        address_mut(&mut message),
+        accept.flags() | flag,
+        millis,
+        0,
+    ];
     call(SyscallNumber::IpcReceive, args)?;
     Ok(message)
 }
 
 /// Send `message` and wait for the answer.
 pub fn call_endpoint(endpoint: Handle, message: &Message, accept: Accept) -> Result<Message> {
+    call_within(endpoint, message, accept, None)
+}
+
+/// [`call_endpoint`], if the answer comes in time. If it does not, the other side
+/// may or may not have received `message`.
+pub fn call_within(
+    endpoint: Handle,
+    message: &Message,
+    accept: Accept,
+    timeout: Option<Duration>,
+) -> Result<Message> {
+    let (flag, millis) = timeout_args(timeout);
     let mut answer = Message::default();
     let args = [
         endpoint.0,
         address(message),
         address_mut(&mut answer),
-        accept.flags(),
-        0,
+        accept.flags() | flag,
+        millis,
     ];
     call(SyscallNumber::IpcCall, args)?;
     Ok(answer)
@@ -265,6 +304,15 @@ pub fn process_wait(process: Handle) -> Result<ExitStatus> {
 // ---------------------------------------------------------------------------
 
 const _: () = assert!(core::mem::size_of::<Message>() == MESSAGE_SIZE);
+
+/// The flag and the last argument of a call that may take this long.
+fn timeout_args(timeout: Option<Duration>) -> (u64, u64) {
+    let Some(timeout) = timeout else {
+        return (0, 0);
+    };
+    let millis = timeout.as_micros().div_ceil(1000);
+    (IPC_TIMEOUT, u64::try_from(millis).unwrap_or(u64::MAX))
+}
 
 fn address(message: &Message) -> u64 {
     core::ptr::from_ref(message) as u64

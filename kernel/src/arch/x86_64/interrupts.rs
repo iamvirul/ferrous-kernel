@@ -229,6 +229,7 @@ fn timer_interrupt() {
         // (ADR-0004 §4).
         let _irq = disable_interrupts();
         crate::sched::scheduler::scheduler_tick();
+        crate::ipc::end_late_waits();
     }
     // EOI before any switch: otherwise a preempted task would leave IRQ0
     // blocked at the PIC while other tasks run.

@@ -12,6 +12,8 @@ pub enum Ended {
     Closed,
     /// The capability the task was waiting with was revoked (ADR-0015 §6).
     Revoked,
+    /// It took longer than the task wanted to wait (ADR-0019 §1).
+    TimedOut,
 }
 
 /// How a wait ended.
@@ -241,6 +243,20 @@ impl<T, const N: usize> Exchange<T, N> {
             _ => panic!("task {task} was not queued"),
         };
         *slot = Slot::Done(outcome);
+    }
+
+    /// `task` has waited long enough for an answer: it gets
+    /// [`Ended::TimedOut`], and whoever owes it owes nothing any more. Returns
+    /// `false` if it does not wait for one. (If its message was not received yet,
+    /// see [`end_wait`](Self::end_wait).)
+    pub fn stop_awaiting(&mut self, task: u16) -> bool {
+        if !matches!(self.slot(task), Slot::AwaitingReply) {
+            return false;
+        }
+        let debt = self.owes.iter_mut().find(|owed| **owed == Some(task));
+        *debt.expect("somebody owes an awaited reply") = None;
+        self.complete(task, Outcome::Ended(Ended::TimedOut));
+        true
     }
 
     /// `task` is running, and about to end or to take a message that no task
@@ -629,5 +645,30 @@ mod tests {
         let _ = x.receive(&mut e, 4).unwrap();
         assert_eq!(e.close().unwrap().len(), 1);
         assert_eq!(x.notify(&mut e, msg(7)), Err(msg(7)), "closed");
+    }
+
+    #[test]
+    fn a_caller_that_stops_waiting_is_owed_nothing() {
+        let (mut x, mut e) = new();
+        assert!(!x.stop_awaiting(1), "idle");
+        let _ = x.send(&mut e, 1, msg(5), true).unwrap();
+        assert!(!x.stop_awaiting(1), "not received yet");
+        let _ = x.receive(&mut e, 2).unwrap();
+        // Another pair, which must not be confused with this one.
+        let _ = x.send(&mut e, 3, msg(6), true).unwrap();
+        let _ = x.receive(&mut e, 4).unwrap();
+
+        assert!(x.stop_awaiting(3));
+        assert!(!x.stop_awaiting(3), "its wait has ended");
+        assert_eq!(x.finish(3), Some(Outcome::Ended(Ended::TimedOut)));
+        assert_eq!(x.reply(4, msg(9)), Err(msg(9)), "too late");
+        assert_eq!(x.reply(2, msg(8)), Ok(1), "the others go on");
+
+        // It can call the same server again.
+        let _ = x.send(&mut e, 3, msg(7), true).unwrap();
+        let _ = x.receive(&mut e, 4).unwrap();
+        assert_eq!(x.reply(4, msg(9)), Ok(3));
+        assert!(!x.stop_awaiting(3), "answered in time");
+        assert_eq!(x.finish(3), Some(Outcome::Message(msg(9))));
     }
 }
