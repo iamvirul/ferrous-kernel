@@ -1,6 +1,6 @@
 # ADR-0018: Device Interrupts as Messages to Drivers
 
-**Status:** Proposed  
+**Status:** Accepted  
 **Date:** 2027-01-02  
 **Deciders:** iamvirul  
 **Tags:** phase-3, drivers, interrupts, ipc, capabilities, syscalls
@@ -258,6 +258,7 @@ See §4.
 ## Status History
 
 - 2027-01-02: Created (Status: Proposed), with the implementation.
+- 2027-01-02: Accepted (PR #200), which also contains the implementation.
 
   Validated in QEMU in debug and release builds, with 256 MiB and 4 GiB, by boot checks 35.1–35.6. In them,
   an ordinary program is the driver, and the real serial port interrupts. On a machine without keyboard
@@ -281,5 +282,5 @@ See §4.
 ## Approval
 
 - **Proposed by:** iamvirul on 2027-01-02
-- **Accepted by:** —
+- **Accepted by:** iamvirul on 2027-01-02 (PR #200)
 - **Reviewed by:** —

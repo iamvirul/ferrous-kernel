@@ -244,7 +244,7 @@ Every milestone must advance these core goals:
 |-----|-------|--------|
 | ADR-0016 | [Hardware Access for Drivers](adr/ADR-0016-driver-hardware-access.md) | Accepted |
 | ADR-0017 | [The Device Table, and Who Gets Hardware First](adr/ADR-0017-device-table.md) | Accepted |
-| ADR-0018 | [Device Interrupts as Messages to Drivers](adr/ADR-0018-interrupts-for-drivers.md) | Proposed |
+| ADR-0018 | [Device Interrupts as Messages to Drivers](adr/ADR-0018-interrupts-for-drivers.md) | Accepted |
 
 ### Milestones
 
