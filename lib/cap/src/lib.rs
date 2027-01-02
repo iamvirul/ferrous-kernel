@@ -48,7 +48,7 @@ mod table;
 
 pub use capability::Capability;
 pub use derivation::{DerivationTree, NodeId};
-pub use devices::{DeviceError, DeviceKind, DeviceTable, Registers};
+pub use devices::{DeviceError, DeviceKind, DeviceTable, Resource, INTERRUPT_LINES};
 pub use handle::CapHandle;
 pub use hardware::{
     device_address, is_device_window, DeviceRange, PortBitmap, PortRange, PortSet, PortSetFull,

@@ -1,6 +1,6 @@
 // What the probe can be told to do. Included by the program and by the kernel
 // self-tests that start it (`kernel/src/task/program_smoke.rs` and
-// `kernel/src/io/smoke.rs`), so that both mean the same.
+// the ones in `kernel/src/io`), so that both mean the same.
 //
 // The probe calls its bootstrap endpoint. The label of the answer is one of
 // these orders.
@@ -64,3 +64,10 @@ pub const REVOKE: u64 = 37;
 /// not 0, read each value back after the yield. Then read the port in word 3, if
 /// it is not 0. Exits with the number of values that were wrong.
 pub const TAKE_TURNS: u64 = 38;
+/// Bind the interrupt of cap 0 to the endpoint of cap 1, and remember it, and cap
+/// 2, which allows receiving there, for the next two.
+pub const BIND: u64 = 39;
+/// Receive a message there. The result is its badge.
+pub const AWAIT: u64 = 40;
+/// Acknowledge the interrupt.
+pub const ACKNOWLEDGE: u64 = 41;

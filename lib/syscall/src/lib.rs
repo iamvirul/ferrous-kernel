@@ -117,8 +117,15 @@ pub enum SyscallNumber {
     /// its I/O ports or device memory (ADR-0016 §3).
     IoAttach = 22,
     /// `sys_device_open(devices, kind) -> handle`: a capability to the
-    /// registers of a device (ADR-0017 §3).
+    /// registers or the interrupt of a device (ADR-0017 §3).
     DeviceOpen = 23,
+    /// `sys_interrupt_bind(interrupt, endpoint) -> 0`: from now on, the kernel
+    /// sends a message to the endpoint when the device interrupts. It carries
+    /// the badge of `endpoint`, which must have one (ADR-0018 §2).
+    InterruptBind = 24,
+    /// `sys_interrupt_acknowledge(interrupt) -> 0`: the driver has dealt with the
+    /// interrupt that it was told of, and the next one can come (ADR-0018 §3).
+    InterruptAcknowledge = 25,
 }
 
 /// Flag for `sys_ipc_receive` and `sys_ipc_call`: take a buffer that comes
@@ -163,6 +170,8 @@ impl TryFrom<u64> for SyscallNumber {
             21 => Ok(Self::CapDerivePart),
             22 => Ok(Self::IoAttach),
             23 => Ok(Self::DeviceOpen),
+            24 => Ok(Self::InterruptBind),
+            25 => Ok(Self::InterruptAcknowledge),
             _ => Err(SyscallError::NoSys),
         }
     }
@@ -176,7 +185,8 @@ impl TryFrom<u64> for SyscallNumber {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u64)]
 pub enum SyscallError {
-    /// `ESRCH`: no such process (or kernel object), or no caller to answer.
+    /// `ESRCH`: no such process (or kernel object), no caller to answer, or no
+    /// interrupt to acknowledge.
     NoProcess = 3,
     /// `ENOEXEC`: not a program that can be loaded.
     NotExecutable = 8,
@@ -188,6 +198,8 @@ pub enum SyscallError {
     Access = 13,
     /// `EFAULT`: a pointer argument does not name readable user memory.
     Fault = 14,
+    /// `EBUSY`: the interrupt is bound already.
+    Busy = 16,
     /// `ENODEV`: the machine has no such device, or the kernel does not know.
     NoDevice = 19,
     /// `EINVAL`: an argument is out of range or malformed.
@@ -204,13 +216,14 @@ pub enum SyscallError {
 
 impl SyscallError {
     /// Every error, for decoding.
-    pub const ALL: [SyscallError; 12] = [
+    pub const ALL: [SyscallError; 13] = [
         SyscallError::NoProcess,
         SyscallError::NotExecutable,
         SyscallError::BadHandle,
         SyscallError::NoMemory,
         SyscallError::Access,
         SyscallError::Fault,
+        SyscallError::Busy,
         SyscallError::NoDevice,
         SyscallError::Invalid,
         SyscallError::SystemCapsFull,
@@ -573,6 +586,14 @@ mod tests {
         );
         assert_eq!(SyscallNumber::try_from(22), Ok(SyscallNumber::IoAttach));
         assert_eq!(SyscallNumber::try_from(23), Ok(SyscallNumber::DeviceOpen));
+        assert_eq!(
+            SyscallNumber::try_from(24),
+            Ok(SyscallNumber::InterruptBind)
+        );
+        assert_eq!(
+            SyscallNumber::try_from(25),
+            Ok(SyscallNumber::InterruptAcknowledge)
+        );
     }
 
     #[test]
@@ -601,6 +622,8 @@ mod tests {
             SyscallNumber::CapDerivePart,
             SyscallNumber::IoAttach,
             SyscallNumber::DeviceOpen,
+            SyscallNumber::InterruptBind,
+            SyscallNumber::InterruptAcknowledge,
         ] {
             assert_eq!(SyscallNumber::try_from(nr.as_u64()), Ok(nr));
         }
@@ -613,7 +636,7 @@ mod tests {
 
     #[test]
     fn unknown_numbers_return_enosys() {
-        for raw in [24, 0xFFFF, u64::MAX] {
+        for raw in [26, 0xFFFF, u64::MAX] {
             assert_eq!(SyscallNumber::try_from(raw), Err(SyscallError::NoSys));
         }
     }
@@ -633,6 +656,7 @@ mod tests {
         assert_eq!(SyscallError::BadHandle.errno(), 9); // EBADF
         assert_eq!(SyscallError::NoMemory.errno(), 12); // ENOMEM
         assert_eq!(SyscallError::Access.errno(), 13); // EACCES
+        assert_eq!(SyscallError::Busy.errno(), 16); // EBUSY
         assert_eq!(SyscallError::SystemCapsFull.errno(), 23); // ENFILE
         assert_eq!(SyscallError::TooManyCaps.errno(), 24); // EMFILE
         assert_eq!(SyscallError::EndpointClosed.errno(), 32); // EPIPE
@@ -699,6 +723,7 @@ mod tests {
                 | SyscallError::Fault
                 | SyscallError::Invalid
                 | SyscallError::NoDevice
+                | SyscallError::Busy
                 | SyscallError::SystemCapsFull
                 | SyscallError::TooManyCaps
                 | SyscallError::EndpointClosed

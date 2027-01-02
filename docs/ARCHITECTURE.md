@@ -479,7 +479,7 @@ Ferrous provides a capability-based system call interface:
 
 **Which devices there are** ([ADR-0017](adr/ADR-0017-device-table.md), `kernel/src/io/devices.rs`, `lib/acpi`, Phase 3.1.2):
 - At boot, the kernel fills a table from UEFI (the screen), ACPI's static tables (the keyboard controller) and its own use (the serial port). It refuses memory, and registers that control the whole machine. Firmware tables are checked like any outside input
-- Init starts with the authority to open devices. `sys_device_open` (23) gives a capability to the registers of a device of a given kind. It is a child of the authority, so revoking that takes back everything opened with it
+- Init starts with the authority to open devices. `sys_device_open` (23) gives a capability to the registers, or the interrupt, of a given kind. It is a child of the authority, so revoking that takes back everything opened with it
 - There is no other way: `mint_into` refuses hardware. No driver runs yet; the first is the serial driver (#112)
 
 **DMA (Direct Memory Access)**:
@@ -487,10 +487,11 @@ Ferrous provides a capability-based system call interface:
 - Kernel manages DMA buffer allocation
 - Safety guarantees: Rust ownership + capability checks
 
-**Interrupts**:
-- Interrupts routed to user-space drivers via IPC
-- Kernel acts as interrupt dispatcher
-- Interrupt handlers are capability-gated
+**Interrupts** ([ADR-0018](adr/ADR-0018-interrupts-for-drivers.md), `kernel/src/ipc/interrupts.rs`, Phase 3.1.3):
+- The device table also lists the interrupts of the serial port and the keyboard. `sys_interrupt_bind` (24) sends one to an endpoint of the driver, as an empty message with a badge that the driver chose. So a driver waits for its device and its clients with the same `sys_ipc_receive`, and the device comes first
+- When the interrupt comes, its line is masked, until the driver calls `sys_interrupt_acknowledge` (25). Neither a device that goes on asking nor a driver that does not answer can keep the CPU from anything else
+- A binding ends, and the line is masked, together with either capability, the endpoint or the process
+- The controllers are the two 8259s that the timer uses. The I/O APIC comes with PCI devices or a second CPU
 
 ---
 

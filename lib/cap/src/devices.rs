@@ -1,4 +1,4 @@
-//! [`DeviceTable`]: the hardware that programs can be given (ADR-0017).
+//! [`DeviceTable`]: the hardware that programs can be given (ADR-0017, ADR-0018).
 //!
 //! The kernel fills the table once, at boot, and every capability to hardware
 //! comes from it. So the rules for what may be in it are the rules for what a
@@ -18,15 +18,21 @@ pub enum DeviceKind {
     KeyboardCommand = 3,
     /// The pixels on the screen: device memory.
     Framebuffer = 4,
+    /// The interrupt of the first serial port.
+    SerialInterrupt = 5,
+    /// The interrupt of the keyboard.
+    KeyboardInterrupt = 6,
 }
 
 impl DeviceKind {
     /// Every kind.
-    pub const ALL: [DeviceKind; 4] = [
+    pub const ALL: [DeviceKind; 6] = [
         DeviceKind::SerialPort,
         DeviceKind::KeyboardData,
         DeviceKind::KeyboardCommand,
         DeviceKind::Framebuffer,
+        DeviceKind::SerialInterrupt,
+        DeviceKind::KeyboardInterrupt,
     ];
 
     /// The kind with this number.
@@ -35,21 +41,25 @@ impl DeviceKind {
     }
 }
 
-/// The registers of a device.
+/// What a program needs to use a device: its registers, or its interrupt. They
+/// are separate, so that each can be given to another driver, or to none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Registers {
+pub enum Resource {
     /// I/O ports.
     Ports(PortRange),
     /// Device memory.
     Memory(DeviceRange),
+    /// The line on which it interrupts.
+    Interrupt(u8),
 }
 
-impl Registers {
+impl Resource {
     /// What a capability to them names.
     pub const fn object(self) -> ObjectRef {
         match self {
-            Registers::Ports(ports) => ObjectRef::IoPortRange(ports),
-            Registers::Memory(memory) => ObjectRef::DeviceMemory(memory),
+            Resource::Ports(ports) => ObjectRef::IoPortRange(ports),
+            Resource::Memory(memory) => ObjectRef::DeviceMemory(memory),
+            Resource::Interrupt(line) => ObjectRef::Irq { line },
         }
     }
 }
@@ -59,12 +69,14 @@ impl Registers {
 pub enum DeviceError {
     /// There is one of its kind already.
     KnownKind,
-    /// It shares registers with this one.
+    /// It shares registers, or the interrupt line, with this one.
     Overlaps(DeviceKind),
-    /// With these registers, a program could take the machine from the kernel.
+    /// With this, a program could take the machine from the kernel.
     KernelsOwn,
     /// It is not a device but memory.
     IsMemory,
+    /// The machine has fewer interrupt lines ([`INTERRUPT_LINES`]).
+    NoSuchLine,
 }
 
 /// Ports that control the machine as a whole, as (first, last).
@@ -82,6 +94,13 @@ const KERNEL_PORTS: [(u16, u16); 11] = [
     (0xCF8, 0xCFF), // PCI configuration; 0xCF9 resets the machine
 ];
 
+/// How many interrupt lines the interrupt controllers have.
+pub const INTERRUPT_LINES: usize = 16;
+
+/// Lines that the kernel uses itself: the timer, and the one that connects the
+/// second interrupt controller to the first.
+const KERNEL_LINES: [u8; 2] = [0, 2];
+
 /// Physical addresses at which the interrupt controllers are, as (start, end):
 /// the I/O APICs, and the local APICs, where a write is an interrupt.
 const INTERRUPT_CONTROLLERS: [(u64, u64); 2] =
@@ -90,14 +109,14 @@ const INTERRUPT_CONTROLLERS: [(u64, u64); 2] =
 /// The devices of this machine, at most one of each kind.
 #[derive(Debug, Clone, Copy)]
 pub struct DeviceTable {
-    registers: [Option<Registers>; DeviceKind::ALL.len()],
+    resources: [Option<Resource>; DeviceKind::ALL.len()],
 }
 
 impl DeviceTable {
     /// No devices.
     pub const fn new() -> Self {
         Self {
-            registers: [None; DeviceKind::ALL.len()],
+            resources: [None; DeviceKind::ALL.len()],
         }
     }
 
@@ -110,25 +129,25 @@ impl DeviceTable {
     pub fn add(
         &mut self,
         kind: DeviceKind,
-        registers: Registers,
+        resource: Resource,
         is_memory: impl FnOnce(u64, u64) -> bool,
     ) -> Result<(), DeviceError> {
         if self.find(kind).is_some() {
             return Err(DeviceError::KnownKind);
         }
         for (other, known) in self.iter() {
-            if overlap(registers, known) {
+            if overlap(resource, known) {
                 return Err(DeviceError::Overlaps(other));
             }
         }
-        match registers {
-            Registers::Ports(ports) => {
+        match resource {
+            Resource::Ports(ports) => {
                 let (first, last) = (ports.first(), ports.last());
                 if KERNEL_PORTS.iter().any(|k| first <= k.1 && k.0 <= last) {
                     return Err(DeviceError::KernelsOwn);
                 }
             }
-            Registers::Memory(memory) => {
+            Resource::Memory(memory) => {
                 let (start, end) = bounds(memory);
                 let mut controllers = INTERRUPT_CONTROLLERS.iter();
                 if controllers.any(|k| start < k.1 && k.0 < end) {
@@ -138,18 +157,26 @@ impl DeviceTable {
                     return Err(DeviceError::IsMemory);
                 }
             }
+            Resource::Interrupt(line) => {
+                if usize::from(line) >= INTERRUPT_LINES {
+                    return Err(DeviceError::NoSuchLine);
+                }
+                if KERNEL_LINES.contains(&line) {
+                    return Err(DeviceError::KernelsOwn);
+                }
+            }
         }
-        self.registers[kind as usize - 1] = Some(registers);
+        self.resources[kind as usize - 1] = Some(resource);
         Ok(())
     }
 
-    /// The registers of the device of this kind, if there is one.
-    pub const fn find(&self, kind: DeviceKind) -> Option<Registers> {
-        self.registers[kind as usize - 1]
+    /// The resource of this kind, if there is one.
+    pub const fn find(&self, kind: DeviceKind) -> Option<Resource> {
+        self.resources[kind as usize - 1]
     }
 
     /// Every device.
-    pub fn iter(&self) -> impl Iterator<Item = (DeviceKind, Registers)> + '_ {
+    pub fn iter(&self) -> impl Iterator<Item = (DeviceKind, Resource)> + '_ {
         DeviceKind::ALL
             .into_iter()
             .filter_map(|kind| Some((kind, self.find(kind)?)))
@@ -168,15 +195,14 @@ const fn bounds(memory: DeviceRange) -> (u64, u64) {
     (start, start + memory.pages() as u64 * DEVICE_PAGE_SIZE)
 }
 
-fn overlap(a: Registers, b: Registers) -> bool {
+fn overlap(a: Resource, b: Resource) -> bool {
     match (a, b) {
-        (Registers::Ports(a), Registers::Ports(b)) => {
-            a.first() <= b.last() && b.first() <= a.last()
-        }
-        (Registers::Memory(a), Registers::Memory(b)) => {
+        (Resource::Ports(a), Resource::Ports(b)) => a.first() <= b.last() && b.first() <= a.last(),
+        (Resource::Memory(a), Resource::Memory(b)) => {
             let (a, b) = (bounds(a), bounds(b));
             a.0 < b.1 && b.0 < a.1
         }
+        (Resource::Interrupt(a), Resource::Interrupt(b)) => a == b,
         _ => false,
     }
 }
@@ -186,12 +212,12 @@ mod tests {
     use super::*;
     use std::vec::Vec;
 
-    fn ports(first: u16, count: u32) -> Registers {
-        Registers::Ports(PortRange::new(first, count).unwrap())
+    fn ports(first: u16, count: u32) -> Resource {
+        Resource::Ports(PortRange::new(first, count).unwrap())
     }
 
-    fn memory(base: u64, pages: u32) -> Registers {
-        Registers::Memory(DeviceRange::new(base, pages).unwrap())
+    fn memory(base: u64, pages: u32) -> Resource {
+        Resource::Memory(DeviceRange::new(base, pages).unwrap())
     }
 
     const COM1: (u16, u32) = (0x3F8, 8);
@@ -202,11 +228,11 @@ mod tests {
     #[test]
     fn kinds_have_fixed_numbers() {
         let numbers: Vec<u64> = DeviceKind::ALL.iter().map(|k| *k as u64).collect();
-        assert_eq!(numbers, [1, 2, 3, 4], "they are ABI");
+        assert_eq!(numbers, [1, 2, 3, 4, 5, 6], "they are ABI");
         for kind in DeviceKind::ALL {
             assert_eq!(DeviceKind::from_u64(kind as u64), Some(kind));
         }
-        for raw in [0, 5, u64::MAX, 1 << 32 | 1] {
+        for raw in [0, 7, u64::MAX, 1 << 32 | 1] {
             assert_eq!(DeviceKind::from_u64(raw), None);
         }
     }
@@ -321,5 +347,33 @@ mod tests {
         );
         assert_eq!(added, Err(DeviceError::IsMemory));
         assert_eq!(table.iter().count(), 0);
+    }
+
+    #[test]
+    fn interrupt_lines_belong_to_one_device_and_never_to_the_kernel() {
+        let irq = DeviceKind::SerialInterrupt;
+        for line in 0..=u8::MAX {
+            let mut table = DeviceTable::new();
+            let added = table.add(irq, Resource::Interrupt(line), no_memory);
+            let expected = match line {
+                0 | 2 => Err(DeviceError::KernelsOwn),
+                1..=15 => Ok(()),
+                _ => Err(DeviceError::NoSuchLine),
+            };
+            assert_eq!(added, expected, "{line}");
+        }
+        let mut table = DeviceTable::new();
+        table.add(irq, Resource::Interrupt(4), no_memory).unwrap();
+        // A port with the same number is something else.
+        table
+            .add(DeviceKind::KeyboardData, ports(0x64, 1), no_memory)
+            .unwrap();
+        let keyboard = DeviceKind::KeyboardInterrupt;
+        let same = table.add(keyboard, Resource::Interrupt(4), no_memory);
+        assert_eq!(same, Err(DeviceError::Overlaps(irq)));
+        let other = table.add(keyboard, Resource::Interrupt(1), no_memory);
+        assert_eq!(other, Ok(()));
+        let found = table.find(irq).unwrap().object();
+        assert_eq!(found, ObjectRef::Irq { line: 4 });
     }
 }

@@ -50,7 +50,9 @@ ADR-0004 safe point. The interrupt-enable state of a task's outermost scope beco
 - Standard ICW1–ICW4 initialisation: edge-triggered, cascade on IRQ2, 8086 mode. The
   master gets vector base **32** and the slave **40**, clear of CPU exceptions 0–31.
 - **Masks: only IRQ0 (timer) is unmasked**; the slave is fully masked. IRQ2 (the
-  cascade) stays masked until a slave device is needed.
+  cascade) stays masked until a slave device is needed. Since
+  [ADR-0018](ADR-0018-interrupts-for-drivers.md), other lines are opened while a driver has
+  bound them.
 - **EOI:** the dispatcher sends EOI for every *real* IRQ, before any switch, so a
   preempted task cannot leave the PIC blocking IRQ0.
 - **Spurious IRQs:** a masked line can still raise vector 39 (IRQ7) or 47 (IRQ15). The
@@ -59,7 +61,8 @@ ADR-0004 safe point. The interrupt-enable state of a task's outermost scope beco
   errors.
 - The LAPIC is left as the firmware configured it (virtual-wire delivery of the PIC
   through LINT0). Its timer is not started, which was verified by the spike. Moving to
-  the LAPIC timer and the IOAPIC is the Phase 3 / SMP target.
+  the LAPIC timer and the IOAPIC is the Phase 3 / SMP target. (ADR-0018 §4 puts it off until
+  PCI devices or a second CPU need it.)
 
 ### 2. PIT (8254 channel 0)
 

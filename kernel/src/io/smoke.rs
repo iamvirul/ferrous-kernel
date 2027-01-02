@@ -474,7 +474,7 @@ impl<'a> Driver<'a> {
     }
 
     /// Give it an order that it does not come back from.
-    fn tell(&self, order: &Message) {
+    pub(super) fn tell(&self, order: &Message) {
         reply(order).expect("it waits");
     }
 
@@ -488,7 +488,7 @@ impl<'a> Driver<'a> {
     }
 
     /// How it ended.
-    fn end(self) -> ExitStatus {
+    pub(super) fn end(self) -> ExitStatus {
         program::wait(self.process.id).expect("not collected yet")
     }
 

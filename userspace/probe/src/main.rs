@@ -146,6 +146,7 @@ fn drive() -> i32 {
         word_count: 2,
         ..Message::default()
     };
+    let [mut interrupt, mut inbox] = [Handle::from_raw(0); 2];
     loop {
         let Ok(order) = syscall::call_endpoint(BOOTSTRAP, &report, EVERYTHING) else {
             return CONFUSED;
@@ -176,6 +177,13 @@ fn drive() -> i32 {
                     asm!("call {}", in(reg) first, clobber_abi("sysv64"));
                     Ok(0)
                 }
+                orders::BIND => {
+                    let [bound, notify, receive, _] = order.caps.map(Handle::from_raw);
+                    (interrupt, inbox) = (bound, receive);
+                    syscall::interrupt_bind(bound, notify).map(|()| 0)
+                }
+                orders::AWAIT => syscall::receive(inbox, Accept::NOTHING).map(|m| m.badge),
+                orders::ACKNOWLEDGE => syscall::interrupt_acknowledge(interrupt).map(|()| 0),
                 orders::TAKE_TURNS => return take_turns(&order),
                 orders::EXIT => return first as i32,
                 _ => return CONFUSED,

@@ -123,11 +123,33 @@ pub fn io_attach(handle: Handle) -> Result<u64> {
     call(SyscallNumber::IoAttach, [handle.0, 0, 0, 0, 0])
 }
 
-/// A capability to the registers of a device. Needs the authority to open
+/// A capability to the registers or the interrupt of a device. Needs the authority to open
 /// devices, which init starts with. [`SyscallError::NoDevice`] if the machine has
 /// none of this kind.
 pub fn device_open(devices: Handle, kind: DeviceKind) -> Result<Handle> {
     call(SyscallNumber::DeviceOpen, [devices.0, kind as u64, 0, 0, 0]).map(Handle)
+}
+
+/// Have the kernel send a message to `endpoint` whenever the device interrupts. The
+/// message is empty, but has the badge of `endpoint`: a copy that
+/// [`cap_derive_endpoint`] made, with `WRITE` and a badge that no client has.
+///
+/// After each message, get the device to stop asking, and then
+/// [`interrupt_acknowledge`]. Only then the next one can come.
+///
+/// It ends when one of the two capabilities is removed or revoked, or the endpoint
+/// closed. [`SyscallError::Busy`] if the interrupt is bound already.
+pub fn interrupt_bind(interrupt: Handle, endpoint: Handle) -> Result<()> {
+    let args = [interrupt.0, endpoint.0, 0, 0, 0];
+    call(SyscallNumber::InterruptBind, args).map(drop)
+}
+
+/// Let the next interrupt come. `interrupt` must be the handle that was bound.
+/// [`SyscallError::NoProcess`] if no message about it was received since the last
+/// time.
+pub fn interrupt_acknowledge(interrupt: Handle) -> Result<()> {
+    let args = [interrupt.0, 0, 0, 0, 0];
+    call(SyscallNumber::InterruptAcknowledge, args).map(drop)
 }
 
 /// Take a capability, and every copy made of it, away from everyone. Returns

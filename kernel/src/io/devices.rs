@@ -1,4 +1,4 @@
-//! Which hardware there is (Phase 3.1.2, ADR-0017).
+//! Which hardware there is (Phase 3.1.2, ADR-0017, ADR-0018).
 //!
 //! [`discover`] fills the device table once, at boot, from what the firmware
 //! says and from what the kernel uses itself. After that the table never
@@ -7,7 +7,7 @@
 use ferrous_acpi::{find_table, has_keyboard_controller, AcpiError, Memory, FADT};
 use ferrous_boot_info::{KernelBootInfo, MemoryMap};
 use ferrous_cap::{
-    DeviceError, DeviceKind, DeviceRange, DeviceTable, PortRange, Registers, DEVICE_PAGE_SIZE,
+    DeviceError, DeviceKind, DeviceRange, DeviceTable, PortRange, Resource, DEVICE_PAGE_SIZE,
 };
 
 use crate::arch::x86_64::cpu::disable_interrupts;
@@ -40,8 +40,8 @@ pub(super) fn replace(table: DeviceTable) -> DeviceTable {
     core::mem::replace(&mut *DEVICES.lock(), table)
 }
 
-/// Put into `space` a capability to the registers of the device of the
-/// [`DeviceKind`] with number `kind`.
+/// Put into `space` a capability to what the [`DeviceKind`] with number `kind`
+/// stands for.
 /// `authority` must name [`ObjectRef::Devices`](crate::cap::ObjectRef::Devices)
 /// there. The new one is its child, so revoking the authority takes back every
 /// device that was opened with it.
@@ -59,9 +59,9 @@ pub fn open(
         .check_devices_authority(authority)
         .map_err(OpenError::Capability)?;
     let kind = DeviceKind::from_u64(kind).ok_or(OpenError::UnknownKind)?;
-    let registers = devices().find(kind).ok_or(OpenError::NotFound)?;
+    let resource = devices().find(kind).ok_or(OpenError::NotFound)?;
     space
-        .open_device(authority, registers.object())
+        .open_device(authority, resource.object())
         .map_err(OpenError::Capability)
 }
 
@@ -74,9 +74,9 @@ pub fn open(
 /// - Call once, before any program runs.
 pub unsafe fn discover(boot_info: &KernelBootInfo, map: &MemoryMap) {
     let mut table = DeviceTable::new();
-    let mut add = |kind, registers: Option<Registers>| {
+    let mut add = |kind, resource: Option<Resource>| {
         let is_memory = |start, end| map.has_any_memory(start, end);
-        let result = registers
+        let result = resource
             .ok_or(None)
             .and_then(|r| table.add(kind, r, is_memory).map(|()| r).map_err(Some));
         report(kind, result);
@@ -86,28 +86,32 @@ pub unsafe fn discover(boot_info: &KernelBootInfo, map: &MemoryMap) {
 
     if serial_port_answers() {
         add(DeviceKind::SerialPort, ports(COM1, 8));
+        add(DeviceKind::SerialInterrupt, line(COM1_LINE));
     } else {
         not_found(DeviceKind::SerialPort);
+        not_found(DeviceKind::SerialInterrupt);
     }
     // SAFETY: the caller's promises.
     match unsafe { keyboard_controller(boot_info.acpi_rsdp, map) } {
         Ok(true) => {
             add(DeviceKind::KeyboardData, ports(0x60, 1));
             add(DeviceKind::KeyboardCommand, ports(0x64, 1));
+            add(DeviceKind::KeyboardInterrupt, line(KEYBOARD_LINE));
         }
         Ok(false) => {
             not_found(DeviceKind::KeyboardData);
             not_found(DeviceKind::KeyboardCommand);
+            not_found(DeviceKind::KeyboardInterrupt);
         }
         Err(error) => log::warn!(
-            "device: KeyboardData and KeyboardCommand unknown, because ACPI does not tell: {error:?}"
+            "device: KeyboardData, KeyboardCommand and KeyboardInterrupt unknown, because ACPI does not tell: {error:?}"
         ),
     }
     if boot_info.has_framebuffer {
         let screen = &boot_info.framebuffer;
         let pages = u32::try_from(screen.size.div_ceil(DEVICE_PAGE_SIZE)).ok();
         let memory = pages.and_then(|pages| DeviceRange::new(screen.base, pages));
-        add(DeviceKind::Framebuffer, memory.map(Registers::Memory));
+        add(DeviceKind::Framebuffer, memory.map(Resource::Memory));
     } else {
         not_found(DeviceKind::Framebuffer);
     }
@@ -115,26 +119,36 @@ pub unsafe fn discover(boot_info: &KernelBootInfo, map: &MemoryMap) {
     *DEVICES.lock() = table;
 }
 
-fn report(kind: DeviceKind, result: Result<Registers, Option<DeviceError>>) {
+fn report(kind: DeviceKind, result: Result<Resource, Option<DeviceError>>) {
     match result {
-        Ok(Registers::Ports(ports)) => log::info!(
+        Ok(Resource::Ports(ports)) => log::info!(
             "device: {kind:?} ports={:#x}..={:#x}",
             ports.first(),
             ports.last()
         ),
-        Ok(Registers::Memory(memory)) => log::info!(
+        Ok(Resource::Memory(memory)) => log::info!(
             "device: {kind:?} memory={:#x} pages={}",
             memory.base(),
             memory.pages()
         ),
+        Ok(Resource::Interrupt(line)) => log::info!("device: {kind:?} line={line}"),
         Err(Some(error)) => log::warn!("device: {kind:?} refused: {error:?}"),
         Err(None) => log::warn!("device: {kind:?} refused: no whole pages or ports"),
     }
 }
 
-fn ports(first: u16, count: u32) -> Option<Registers> {
-    PortRange::new(first, count).map(Registers::Ports)
+fn ports(first: u16, count: u32) -> Option<Resource> {
+    PortRange::new(first, count).map(Resource::Ports)
 }
+
+fn line(line: u8) -> Option<Resource> {
+    Some(Resource::Interrupt(line))
+}
+
+/// The lines on which every PC has the first serial port and the keyboard. ACPI
+/// could say otherwise, but only in a language that needs an interpreter.
+const COM1_LINE: u8 = 4;
+const KEYBOARD_LINE: u8 = 1;
 
 /// First port of the first serial port, which the kernel writes its log to.
 const COM1: u16 = 0x3F8;

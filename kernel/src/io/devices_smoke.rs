@@ -16,8 +16,7 @@
 use ferrous_acpi::Memory;
 use ferrous_boot_info::MemoryMap;
 use ferrous_cap::{
-    DeviceError, DeviceKind, DeviceRange, DeviceTable, Registers, DEVICE_PAGE_SIZE,
-    MAX_DEVICE_PAGES,
+    DeviceError, DeviceKind, DeviceRange, DeviceTable, Resource, DEVICE_PAGE_SIZE, MAX_DEVICE_PAGES,
 };
 use ferrous_syscall::{pack_cap_info, SyscallError, INIT_DEVICES_HANDLE, INIT_FRAMES_HANDLE};
 
@@ -68,12 +67,12 @@ pub fn smoke_test(map: &MemoryMap) {
 /// 34.1
 fn only_devices(map: &MemoryMap) {
     let table = devices();
-    let Some(Registers::Ports(serial)) = table.find(DeviceKind::SerialPort) else {
+    let Some(Resource::Ports(serial)) = table.find(DeviceKind::SerialPort) else {
         panic!("the kernel writes this to a serial port");
     };
     assert_eq!((serial.first(), serial.last()), (0x3F8, 0x3FF));
-    for (kind, registers) in table.iter() {
-        if let Registers::Memory(memory) = registers {
+    for (kind, resource) in table.iter() {
+        if let Resource::Memory(memory) = resource {
             let end = memory.base() + u64::from(memory.pages()) * DEVICE_PAGE_SIZE;
             assert!(!map.has_any_memory(memory.base(), end), "{kind:?}");
         }
@@ -88,7 +87,7 @@ fn only_devices(map: &MemoryMap) {
         active_pml4_phys(),
     ] {
         let page = address - address % DEVICE_PAGE_SIZE;
-        let page = Registers::Memory(DeviceRange::new(page, 1).expect("a page"));
+        let page = Resource::Memory(DeviceRange::new(page, 1).expect("a page"));
         let added = DeviceTable::new().add(DeviceKind::Framebuffer, page, |start, end| {
             map.has_any_memory(start, end)
         });
@@ -120,7 +119,7 @@ fn only_devices(map: &MemoryMap) {
     assert!(memory.bytes(guard - 32, 32).is_some(), "right before it");
     assert!(memory.bytes(guard + DEVICE_PAGE_SIZE, 32).is_some());
 
-    if let Some(Registers::Memory(screen)) = table.find(DeviceKind::Framebuffer) {
+    if let Some(Resource::Memory(screen)) = table.find(DeviceKind::Framebuffer) {
         assert!(memory.bytes(screen.base(), 64).is_none());
     }
 
@@ -131,8 +130,8 @@ fn only_devices(map: &MemoryMap) {
 /// 34.2
 fn authority_is_needed(parent: &Parent) {
     let space = parent.party.process.capabilities();
-    for (_, registers) in devices().iter() {
-        let minted = mint_into(space, registers.object(), USE);
+    for (_, resource) in devices().iter() {
+        let minted = mint_into(space, resource.object(), USE);
         assert_eq!(minted, Err(CapError::WrongType), "only from the table");
     }
 
@@ -151,7 +150,7 @@ fn authority_is_needed(parent: &Parent) {
     let may_not = may_not.expect("derive");
     assert_eq!(open(may_not, SERIAL), Err(SyscallError::Access));
     assert_eq!(open(INIT_FRAMES_HANDLE, SERIAL), Err(SyscallError::Access));
-    for kind in [0, 5, u64::MAX] {
+    for kind in [0, 7, u64::MAX] {
         let opened = open(INIT_DEVICES_HANDLE, kind);
         assert_eq!(opened, Err(SyscallError::Invalid), "{kind}");
         for not_it in [may_not, INIT_FRAMES_HANDLE] {
@@ -235,7 +234,7 @@ fn from_init_to_a_driver(parent: &Parent) {
 
 /// 34.4
 fn the_screen(parent: &Parent) {
-    let Some(Registers::Memory(screen)) = devices().find(DeviceKind::Framebuffer) else {
+    let Some(Resource::Memory(screen)) = devices().find(DeviceKind::Framebuffer) else {
         log::info!("[SKIP] 34.4) no screen");
         return;
     };

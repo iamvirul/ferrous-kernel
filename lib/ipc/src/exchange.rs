@@ -194,6 +194,26 @@ impl<T, const N: usize> Exchange<T, N> {
         })
     }
 
+    /// The kernel has a message of its own for `endpoint`. Returns the receiver
+    /// to wake, which has it now.
+    ///
+    /// # Errors
+    ///
+    /// `message`, if no task is waiting to receive.
+    pub fn notify<const M: usize>(
+        &mut self,
+        endpoint: &mut Endpoint<u16, M>,
+        message: T,
+    ) -> Result<u16, T> {
+        let Some(receiver) = endpoint.take_receiver() else {
+            return Err(message);
+        };
+        let slot = self.slot(receiver);
+        assert!(matches!(slot, Slot::Receiving), "queued receiver");
+        *slot = Slot::Done(Outcome::Message(message));
+        Ok(receiver)
+    }
+
     /// `task` answers the call it received last. Returns the caller to wake.
     ///
     /// # Errors
@@ -223,8 +243,8 @@ impl<T, const N: usize> Exchange<T, N> {
         *slot = Slot::Done(outcome);
     }
 
-    /// `task` is running and about to end. Returns the caller to wake, if it
-    /// still owed one a reply.
+    /// `task` is running, and about to end or to take a message that no task
+    /// sent. Returns the caller to wake, if it still owed one a reply.
     pub fn release(&mut self, task: u16) -> Option<u16> {
         self.assert_idle(task);
         self.abandon(task)
@@ -583,5 +603,31 @@ mod tests {
         let (mut x, mut e) = new();
         let _ = x.receive(&mut e, 1);
         let _ = x.send(&mut Ep::new(1), 1, msg(5), false);
+    }
+
+    #[test]
+    fn the_kernels_own_message_reaches_a_waiting_receiver_or_comes_back() {
+        let (mut x, mut e) = new();
+        assert_eq!(x.notify(&mut e, msg(7)), Err(msg(7)), "nobody is there");
+
+        // Senders are waiting, which are no receivers.
+        let _ = x.send(&mut e, 1, msg(5), false).unwrap();
+        assert_eq!(x.notify(&mut e, msg(7)), Err(msg(7)));
+        assert_eq!(e.waiting(), 1, "it still waits");
+        assert_eq!(x.receive(&mut e, 2).unwrap().message, Some(msg(5)));
+
+        for receiver in [2, 3] {
+            let _ = x.receive(&mut e, receiver).unwrap();
+        }
+        assert_eq!(x.notify(&mut e, msg(7)), Ok(2), "the first in line");
+        assert_eq!(x.finish(2), Some(Outcome::Message(msg(7))));
+        assert_eq!(x.release(2), None, "and owes nobody an answer");
+        assert_eq!(x.finish(3), None, "the other one still waits");
+        assert_eq!(x.notify(&mut e, msg(8)), Ok(3));
+        assert_eq!(x.notify(&mut e, msg(9)), Err(msg(9)));
+
+        let _ = x.receive(&mut e, 4).unwrap();
+        assert_eq!(e.close().unwrap().len(), 1);
+        assert_eq!(x.notify(&mut e, msg(7)), Err(msg(7)), "closed");
     }
 }
